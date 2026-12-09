@@ -1,13 +1,14 @@
 # RofLoxBox
 
 A DJ app for macOS, Windows and Linux, written in Rust: two or four decks,
-a full mixer with effects, live stems, a library that works with rekordbox
-and Pioneer DJ / AlphaTheta gear, and a recorder that keeps every move of a
-set so you can fix it afterwards in a small DAW. No subscriptions,
+a full mixer with effects, live stems, track sections you can play and
+queue, a library that is your rekordbox library and works with Pioneer DJ /
+AlphaTheta gear, and a recorder that keeps every move of a set so you can
+fix it afterwards in a small DAW. No subscriptions,
 accounts, telemetry or ads. See [PLAN.md](PLAN.md) for scope, ground rules
 and roadmap.
 
-![Performance view: two decks with waveforms, pads and the library](docs/screenshots/performance.png)
+![Performance view: two decks with sectioned waveforms, pads and the library](docs/screenshots/performance.png)
 *Performance view*
 
 ![EDIT view](docs/screenshots/edit.png)
@@ -23,8 +24,9 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 
 - Use it at your own risk. It comes with no warranty: a bug could damage or
   lose your library, cues, beat grids or playlists.
-- Close rekordbox before RofLoxBox saves into its library; it refuses to save
-  while rekordbox runs.
+- RofLoxBox saves into the library even while rekordbox runs; rekordbox may
+  not show the changes until it restarts. Turn on **Wait for rekordbox to
+  close** (under the same setting) to save only once it's closed.
 - RofLoxBox keeps a copy of the library from before each save, in
   `rekordbox-backups` next to its settings
   (`~/Library/Application Support/RofLoxBox/` on macOS,
@@ -35,6 +37,9 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
   RofLoxBox changed.
 
 ## Features
+
+**Tours** in the top bar walks you through the main features step by step:
+the first start, sections and queuing, stems, EDIT and controllers.
 
 ### Decks
 
@@ -50,7 +55,29 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 - Pads: hot cues, Pad FX, Beat Loop, Beat Jump, Sampler, Key Shift, Keyboard and
   Stems modes, as on rekordbox-compatible controllers.
 - Drag a running waveform to scrub: the deck stops under the mouse and plays
-  on from there when you let go.
+  on from there when you let go. Zoom from half a second to a minute.
+- The track overview runs across the whole deck, at its top.
+
+### Sections
+
+- Every track is split into **sections** (intro, build-up, drop, break,
+  outro), shown on the waveforms and as labels under the overview. They
+  are worked out in the background, once per track, from its beat grid.
+- **Click** a section to play from its start. **Shift-click** queues it:
+  when the section playing ends, the deck jumps there, right on the beat.
+  Queue several to play them in that order; a number shows how often a
+  section is queued, and Shift+Option-click (Shift+Alt) takes one off.
+- **QUEUE mode** (a deck button, Shift+4 / Shift+9 on the keyboard, or a
+  mapped controller button): SHIFT + a hot cue queues that cue instead of
+  deleting it.
+- **Fix a section** by dragging its edge on the waveform: it snaps to the
+  beat, Shift places it freely. Right-click to rename, split or join
+  sections. Hot cues and memory cues drag the same way.
+- Sections go into the analysis files when saving into rekordbox's library
+  and exporting to USB, so CDJs and rekordbox show them as phrases.
+  **Preferences → Analysis → Sections** chooses between RofLoxBox's
+  sections and the ones already in the analysis files; sections you set by
+  hand always win.
 
 ### Mixer and effects
 
@@ -83,13 +110,22 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 
 ### Library
 
-- **Collection**: RofLoxBox's own library. Add folders or files (or drop
-  them on the window), make playlists and folders, drag tracks onto
-  playlists, edit tags, ratings and colours.
-- **rekordbox**: import your rekordbox library (its `master.db` directly,
-  or an XML export) with playlists, beat grids, cues and ratings. RofLoxBox
-  can also write changes back into rekordbox's own library, if you turn it
-  on (read the disclaimer above first).
+- **Your rekordbox library is the library**: RofLoxBox shows rekordbox's
+  `master.db` as it is, with its tracks, playlists, beat grids, cues and
+  ratings, and follows the changes made in rekordbox; a track deleted
+  there is gone here too. With no rekordbox library on the computer,
+  RofLoxBox makes a new one where rekordbox keeps it. An XML export can be
+  imported as well.
+- Add folders or files (or drop them on the window, or straight into a
+  playlist), make playlists and folders, drag tracks onto playlists, edit
+  tags, ratings and colours.
+- **Saving into rekordbox** (off until you turn it on; read the disclaimer
+  above first): changes made in RofLoxBox, deletions and sections
+  included, go into rekordbox's library and analysis files. If rekordbox
+  changed the library meanwhile, it is read again first and both sides'
+  changes are kept. What rekordbox has no place for (track gain, history,
+  where stem tracks came from) stays in RofLoxBox's own
+  `rofloxbox-data.json` next to its settings.
 - **USB / SD exports**: play straight from a rekordbox export, or export
   playlists to a stick for CDJs and XDJs. `export.pdb`, `exportExt.pdb`, the
   analysis files and the settings files are written byte-identical to
@@ -97,7 +133,8 @@ changes back to rekordbox**, make a backup of the library in rekordbox:
 - The track lists show each track's cover and a **Preview** column: the
   whole waveform with its hot cues and memory cues. Columns can be chosen,
   moved and sorted.
-- BPM, beat grid and key are worked out on load for tracks that have none.
+- BPM, beat grid, key and sections are worked out when tracks are added,
+  and on load for tracks that have none.
 
 ### Layout editing
 
@@ -253,10 +290,15 @@ Each script leaves its results in `target/dist/`:
 - `scripts/build-linux.sh` (on Linux, with `libasound2-dev`): a `.tar.gz`
   and, with `appimagetool`, an AppImage.
 
-Every commit is a new version, `0.<number of commits>.0`
-(`scripts/version.sh`; shown in the window title). A build with uncommitted
-changes is marked as the version they will become: `0.<commits + 1>.0-dev`. Each push to `main` runs
-`.github/workflows/release.yml`, which builds all three on GitHub's machines
+Every commit that changes the app is a new version, `0.<n>.0`
+(`scripts/version.sh`; shown in the window title). Commits that only change
+documentation or repository settings (the paths in
+`scripts/not-the-app.txt`: Markdown files, `docs/`, `LICENSE`,
+`.gitignore`, `.github/`, `rustfmt.toml`, `clippy.toml`) keep the version,
+so they can be pushed without a new release. A build with uncommitted
+changes to the app is marked as the version they will become:
+`0.<n + 1>.0-dev`. `.github/workflows/release.yml` builds all three on
+GitHub's machines when started by hand (Actions → Release → Run workflow)
 and publishes them as the release `v0.<n>.0`, with their SHA-256 sums.
 `scripts/publish-release.sh` uploads the builds of the pushed commit
 (`v0.<n>.0`) from `target/dist/` yourself; with `--dev` it publishes the
