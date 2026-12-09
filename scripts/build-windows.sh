@@ -30,8 +30,8 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="$CARGO_TARGET_X86_64_PC_WI
 
 # OpenSSL's static libraries for a static C runtime (MT), downloaded once
 # into target/ and checked against the hash Shining Light publishes.
-OPENSSL_VERSION=3_5_9
-OPENSSL_SHA256=5fe338c81d62515df7292f16542a0eef2a29db3efc023cd5a8c08ec3c97027ae
+OPENSSL_VERSION=3_5_10
+OPENSSL_SHA256=82b2733923963de7082a91d81500f9554b9eb892d80a31a2d7e5cb82ba5dbbdc
 OPENSSL=$(pwd)/target/openssl-windows/$OPENSSL_VERSION
 if [ ! -f "$OPENSSL/app/lib/VC/x64/MT/libcrypto_static.lib" ]; then
     command -v innoextract >/dev/null || { echo "innoextract needed: brew install innoextract" >&2; exit 1; }

@@ -14,8 +14,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
-use rofloxbox_formats::anlz::{AnlzFile, Section};
+use anyhow::{Context, Result};
+use rofloxbox_formats::anlz::{AnlzFile, Section, SongStructure};
 use rofloxbox_library::{Cue, CueKind, Node, NodeKind, Track};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -32,8 +32,20 @@ pub struct Snapshot {
     /// (the ones at its top without a parent); `None` without that folder,
     /// leaving rekordbox's playlists as they are.
     pub playlists: Option<Vec<Node>>,
+    /// Files of tracks removed from the collection: removed from rekordbox's
+    /// library too.
+    pub removed: Vec<PathBuf>,
+    /// Files of tracks added to the collection: added to rekordbox's library.
+    pub added: Vec<PathBuf>,
     /// rekordbox's change count when RofLoxBox last read the library.
     read_count: i64,
+    /// Every track goes into the library (a new one), not only those of
+    /// the saved playlists.
+    add_all: bool,
+    /// RofLoxBox's analysed sections go into the analysis files as phrases
+    /// for every track, replacing rekordbox's (else only where there are
+    /// none); sections set by hand always do.
+    pub own_phrases: bool,
 }
 
 impl Snapshot {
@@ -44,7 +56,25 @@ impl Snapshot {
             read_count: collection.rekordbox_count?,
             tracks: collection.tracks.clone(),
             playlists: collection.rekordbox_playlists(),
+            removed: collection.removed_from_rekordbox.clone(),
+            added: collection.added_to_rekordbox.clone(),
+            add_all: false,
+            own_phrases: false,
         })
+    }
+
+    /// The whole collection, to go into a library just made (whose change
+    /// count is `count`): every track, its cues and grid, and the playlists.
+    pub fn for_new_library(collection: &rofloxbox_library::Collection, count: i64) -> Self {
+        Self {
+            read_count: count,
+            tracks: collection.tracks.clone(),
+            playlists: collection.rekordbox_playlists(),
+            removed: Vec::new(),
+            added: Vec::new(),
+            add_all: true,
+            own_phrases: false,
+        }
     }
 }
 
@@ -59,6 +89,12 @@ pub struct Saved {
     pub grids: usize,
     /// Tracks new to rekordbox.
     pub added: usize,
+    /// Files whose tracks were removed from rekordbox's library.
+    pub removed: Vec<PathBuf>,
+    /// Files whose tracks were added to rekordbox's library.
+    pub added_files: Vec<PathBuf>,
+    /// Tracks given the sections set by hand as phrases.
+    pub phrases: usize,
     /// Tracks whose entry in rekordbox moved to the converted file that
     /// replaced the original (or had none to move): done with.
     pub moved: Vec<u32>,
@@ -82,8 +118,24 @@ pub struct Saved {
 impl Saved {
     pub fn is_empty(&self) -> bool {
         self.tracks + self.cues + self.grids + self.added + self.playlists + self.moved.len() == 0
+            && self.removed.is_empty()
+            && self.phrases == 0
     }
 }
+
+/// rekordbox changed its library since RofLoxBox read it: saving would undo
+/// that, so nothing is written (the app reads it again, keeping both sides'
+/// changes, and saves then).
+#[derive(Debug)]
+pub struct LibraryChanged;
+
+impl std::fmt::Display for LibraryChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("rekordbox changed its library since RofLoxBox read it")
+    }
+}
+
+impl std::error::Error for LibraryChanged {}
 
 /// rekordbox is running (and the preference says to wait for it to close).
 #[derive(Debug)]
@@ -119,14 +171,11 @@ pub fn save(
     let repair_backup = repair.then(|| backups.join(format!("analysis-repair-{stamp}")));
     let written = write(&closed, path, key, backups, |db, usn| {
         if usn.0 != snapshot.read_count {
-            bail!(
-                "rekordbox changed its library since RofLoxBox read it, and saving would undo \
-                 that. Read the rekordbox library again (RofLoxBox's changes to it are replaced), \
-                 then save"
-            );
+            return Err(LibraryChanged.into());
         }
         let mut library = Library::open(db, usn)?;
         library.repair = repair_backup.clone();
+        library.own_phrases = snapshot.own_phrases;
         let plan = library.save(snapshot, &share)?;
         Ok(plan)
     })?;
@@ -141,6 +190,11 @@ pub fn save(
         let written = parallel(&plan.grids, |(dat, track)| {
             write_grid(dat, track, &share, backup)
                 .with_context(|| format!("writing the beat grid of {}", track.title))
+        });
+        written.into_iter().collect::<Result<Vec<()>>>()?;
+        let written = parallel(&plan.phrases, |(ext, structure)| {
+            write_phrases(ext, structure, &share, backup)
+                .with_context(|| format!("writing the phrases of {}", ext.display()))
         });
         written.into_iter().collect::<Result<Vec<()>>>()?;
     }
@@ -158,6 +212,9 @@ struct Plan {
     list: Vec<ListChange>,
     /// rekordbox analysis files (`.DAT`) to give the track's grid.
     grids: Vec<(PathBuf, Track)>,
+    /// rekordbox analysis files (`.EXT`) to give phrases: sections set by
+    /// hand in RofLoxBox.
+    phrases: Vec<(PathBuf, SongStructure)>,
 }
 
 /// A change to rekordbox's list of playlists, by playlist id.
@@ -197,6 +254,8 @@ struct Library<'a> {
     /// Repairing ([`save`]'s `repair`): where analysis files written again
     /// are kept as they were.
     repair: Option<PathBuf>,
+    /// [`Snapshot::own_phrases`].
+    own_phrases: bool,
     /// Tracks whose file path an older RofLoxBox wrote with Windows's
     /// backslashes (rekordbox can play them but not analyse them), with the
     /// path as rekordbox writes it: (row id, path).
@@ -265,15 +324,34 @@ impl<'a> Library<'a> {
             unanalysed: 0,
             analyses: Vec::new(),
             repair: None,
+            own_phrases: false,
             backslashed,
         })
     }
 
     fn save(&mut self, snapshot: &Snapshot, share: &Path) -> Result<Plan> {
         let mut plan = Plan::default();
+        // Removed in RofLoxBox: gone from rekordbox, with what refers to them.
+        for file in &snapshot.removed {
+            let path = path_key(&file.to_string_lossy());
+            let Some(rows) = self.contents.remove(&path) else { continue };
+            for row in rows {
+                self.remove_track(&row.id)?;
+                self.paths.remove(&row.id);
+            }
+            plan.saved.removed.push(file.clone());
+        }
         let by_id: HashMap<u32, &Track> = snapshot.tracks.iter().map(|t| (t.id, t)).collect();
-        // Tracks of the saved playlists rekordbox doesn't have yet.
+        // Tracks of the saved playlists rekordbox doesn't have yet (all of
+        // them, into a new library).
         let mut wanted: Vec<u32> = Vec::new();
+        if snapshot.add_all {
+            wanted.extend(snapshot.tracks.iter().map(|t| t.id));
+        }
+        // Added to the collection since rekordbox was read.
+        wanted.extend(
+            snapshot.tracks.iter().filter(|t| snapshot.added.contains(&t.path)).map(|t| t.id),
+        );
         for node in snapshot.playlists.iter().flatten() {
             for id in &node.tracks {
                 if !wanted.contains(id) {
@@ -295,6 +373,7 @@ impl<'a> Library<'a> {
             if !self.contents.contains_key(&path) && track.path.is_file() {
                 self.add_track(track)?;
                 plan.saved.added += 1;
+                plan.saved.added_files.push(track.path.clone());
             }
         }
         // A file rekordbox has twice is unchanged when RofLoxBox has it as
@@ -370,12 +449,16 @@ impl<'a> Library<'a> {
                     Grid::None => {}
                 }
             }
-            if !same && !grids.is_empty() {
+            let grid_written = !same && !grids.is_empty();
+            if grid_written {
                 for (id, dat) in grids {
                     self.set_bpm(&id, track)?;
                     plan.grids.push((dat, track.clone()));
                 }
                 plan.saved.grids += 1;
+            }
+            if self.queue_phrases(&rows, track, share, grid_written, &mut plan)? {
+                plan.saved.phrases += 1;
             }
         }
         if let Some(playlists) = &snapshot.playlists {
@@ -385,6 +468,49 @@ impl<'a> Library<'a> {
         Ok(plan)
     }
 
+    /// Queues the sections set by hand on `track` as phrases for the
+    /// analysis files of its `rows` where they differ (on the grid the file
+    /// will have: the collection's when `grid_written`); the rows are marked
+    /// changed. Returns whether any were queued.
+    fn queue_phrases(
+        &mut self,
+        rows: &[Content],
+        track: &Track,
+        share: &Path,
+        grid_written: bool,
+        plan: &mut Plan,
+    ) -> Result<bool> {
+        let mut queued = false;
+        for row in rows.iter().filter(|r| !r.analysis.is_empty()) {
+            let dat = share.join(row.analysis.trim_start_matches('/'));
+            let ext = dat.with_extension("EXT");
+            let Ok(file) = AnlzFile::open(&ext) else { continue };
+            let grid = if grid_written {
+                Some(crate::usb_export::collection_grid(track))
+            } else {
+                AnlzFile::open(&dat).ok().and_then(|f| f.beat_grid().cloned())
+            };
+            let Some(grid) = grid else { continue };
+            let existing = file.song_structure();
+            let own = self.own_phrases;
+            let Some(marks) = crate::sections::phrases_for(track, own, existing.is_some()) else {
+                continue;
+            };
+            let Some(wanted) = crate::sections::song_structure(marks, &grid, existing) else {
+                continue;
+            };
+            if existing != Some(&wanted) {
+                self.db.execute(
+                    "UPDATE djmdContent SET rb_local_usn = ?2, updated_at = ?3 WHERE ID = ?1",
+                    params![row.id, self.usn.next(), self.now],
+                )?;
+                plan.phrases.push((ext, wanted));
+                queued = true;
+            }
+        }
+        Ok(queued)
+    }
+
     /// Writes the queued analysis files, several tracks at a time (each is
     /// worked out from its audio); a track whose audio can't be read is
     /// left for rekordbox to analyse, as before.
@@ -392,6 +518,7 @@ impl<'a> Library<'a> {
         plan.saved.unanalysed += self.unanalysed;
         let jobs = std::mem::take(&mut self.analyses);
         let kept = self.repair.clone();
+        let own = self.own_phrases;
         let written = parallel(&jobs, |(_, uuid, track, job)| match job {
             AnalysisJob::Refresh(analysis) => {
                 let name = track.path.file_name()?.to_string_lossy().into_owned();
@@ -414,6 +541,7 @@ impl<'a> Library<'a> {
                     &format!("?/{name}"),
                     &from_audio,
                     crate::deck::AnalysisMethod::Rekordbox,
+                    own,
                 )
                 .ok()
                 .map(|()| analysis.clone())
@@ -432,6 +560,7 @@ impl<'a> Library<'a> {
                     &format!("?/{name}"),
                     track,
                     crate::deck::AnalysisMethod::Rekordbox,
+                    own,
                 )
                 .ok()
                 .map(|()| analysis.clone())
@@ -577,6 +706,28 @@ impl<'a> Library<'a> {
     /// Adds a track to rekordbox's collection, as its import of a file does,
     /// with its analysis (waveforms, grid, cues) to go into rekordbox's
     /// `share` folder so rekordbox needn't analyse it again.
+    /// Deletes a track (row `id`) and every row that refers to it (cues,
+    /// playlist entries, history, …), as rekordbox removes one.
+    fn remove_track(&mut self, id: &str) -> Result<()> {
+        let tables: Vec<String> = {
+            let mut statement =
+                self.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+            let names = statement.query_map([], |r| r.get::<_, String>(0))?;
+            names.collect::<rusqlite::Result<_>>()?
+        };
+        for table in tables.iter().filter(|t| t.as_str() != "djmdContent") {
+            let columns =
+                format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'ContentID'");
+            let refers = self.db.prepare(&columns)?.exists([])?;
+            if refers {
+                self.db.execute(&format!("DELETE FROM \"{table}\" WHERE ContentID = ?1"), [id])?;
+            }
+        }
+        self.db.execute("DELETE FROM djmdContent WHERE ID = ?1", [id])?;
+        self.usn.next();
+        Ok(())
+    }
+
     fn add_track(&mut self, track: &Track) -> Result<()> {
         let path = rekordbox_path(&track.path);
         let Some(file_type) = file_type(&track.path) else { return Ok(()) };
@@ -1438,6 +1589,7 @@ fn write_track_analysis(share: &Path, uuid: &str, track: &Track) -> Option<Strin
         &format!("?/{name}"),
         track,
         crate::deck::AnalysisMethod::Rekordbox,
+        true,
     );
     // Unreadable audio: rekordbox analyses it itself, as before.
     written.ok().map(|()| analysis)
@@ -1547,6 +1699,29 @@ fn write_grid(dat: &Path, track: &Track, share: &Path, backup: &Backup) -> Resul
         replace_file(&ext_path, &ext.to_bytes())?;
     }
     Ok(())
+}
+
+/// Puts `structure` (phrases) into rekordbox's analysis file `ext`, keeping
+/// a copy of it in `backup`.
+fn write_phrases(
+    ext: &Path,
+    structure: &SongStructure,
+    share: &Path,
+    backup: &Backup,
+) -> Result<()> {
+    let mut file = AnlzFile::open(ext)?;
+    backup.keep(ext, share, "share")?;
+    put_song_structure(&mut file, structure.clone());
+    replace_file(ext, &file.to_bytes())
+}
+
+/// Puts `structure` in place of the file's phrases (after the rest when it
+/// has none).
+pub(crate) fn put_song_structure(file: &mut AnlzFile, structure: SongStructure) {
+    match file.sections.iter_mut().find(|s| matches!(s, Section::SongStructure(_))) {
+        Some(section) => *section = Section::SongStructure(structure),
+        None => file.sections.push(Section::SongStructure(structure)),
+    }
 }
 
 /// Repairs the analysis files below `dir` (a `PIONEER/USBANLZ` folder:
@@ -2237,7 +2412,7 @@ mod tests {
         }
 
         // Saved again: nothing left to change, nothing written.
-        c.saved_to_rekordbox(&saved.ids, saved.count);
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
         let again = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false).unwrap();
         assert!(again.is_empty(), "{again:?}");
         assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
@@ -2251,6 +2426,178 @@ mod tests {
         assert!((one.tempo[0].start - 0.12).abs() < 0.001);
         let _ = std::fs::remove_dir_all(&root);
         let _ = two;
+    }
+
+    /// A library made from nothing reads back empty (its defaults in place),
+    /// then takes the whole collection: tracks and playlists.
+    #[test]
+    fn a_new_library_takes_the_whole_collection() {
+        let root = std::env::temp_dir().join(format!("rofloxbox-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("master.db");
+        let count = crate::rekordbox_db::create(&path, "secret").unwrap();
+        assert!(root.join("share").is_dir() && root.join("masterPlaylists6.xml").is_file());
+        assert!(crate::rekordbox_db::create(&path, "secret").is_err(), "never over a library");
+        let opened = crate::rekordbox_db::open_any(&path, "secret").unwrap();
+        assert!(opened.library.tracks.is_empty() && opened.library.playlists.is_empty());
+        assert_eq!(opened.count, count);
+        let db = plain(&root);
+        let rows = |table: &str| -> i64 {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((rows("djmdColor"), rows("djmdMenuItems"), rows("djmdProperty")), (8, 27, 1));
+        drop(db);
+
+        std::fs::write(root.join("One.mp3"), b"not really audio").unwrap();
+        let xml = format!(
+            r#"<DJ_PLAYLISTS><COLLECTION>
+              <TRACK TrackID="1" Name="One" Location="file://localhost{}/One.mp3">
+                <POSITION_MARK Type="0" Start="1.5" Num="0"/>
+              </TRACK>
+            </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT">
+              <NODE Name="Set" Type="1" KeyType="0"><TRACK Key="1"/></NODE>
+            </NODE></PLAYLISTS></DJ_PLAYLISTS>"#,
+            root.display()
+        );
+        let mut c = Collection::default();
+        c.import_rekordbox(rofloxbox_library::XmlLibrary::parse(xml.as_bytes()).unwrap());
+        let snapshot = Snapshot::for_new_library(&c, count);
+        let saved = save(&path, "secret", &snapshot, &root.join("b"), false, false).unwrap();
+        assert_eq!(saved.added, 1);
+        let reread = crate::rekordbox_db::open_any(&path, "secret").unwrap().library;
+        assert_eq!(reread.tracks.len(), 1);
+        assert_eq!(reread.tracks[0].cues.len(), 1);
+        assert_eq!(reread.playlists.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sections set by hand go into rekordbox's analysis file as phrases on
+    /// its grid (the file kept in the backup); saved again, nothing changes.
+    #[test]
+    fn sections_set_by_hand_go_into_the_analysis_file() {
+        let root = folder("phrases");
+        let ext = root.join("share/PIONEER/USBANLZ/a/ANLZ0000.EXT");
+        let file = AnlzFile { sections: vec![Section::Path("/music/One.wav".into())] };
+        std::fs::write(&ext, file.to_bytes()).unwrap();
+        let mut c = collection(&root);
+        let one = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap().id;
+        let mark =
+            |start: f64, kind: &str| rofloxbox_library::SectionMark { start, kind: kind.into() };
+        c.update_track(one, |t| t.sections = vec![mark(0.0, "Intro"), mark(1.48, "Drop")]);
+        let backups = root.join("b");
+        let saved = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        let saved = saved.unwrap();
+        assert_eq!(saved.phrases, 1);
+        let written = AnlzFile::open(&ext).unwrap();
+        let structure = written.song_structure().unwrap();
+        let phrases: Vec<(u16, u16)> = structure.phrases.iter().map(|p| (p.beat, p.kind)).collect();
+        assert_eq!(phrases, [(1, 1), (5, 5)]);
+        assert!(written.path().is_some(), "the rest of the file stays");
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
+        let again = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        assert!(again.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A track added to the collection goes into rekordbox's library on the
+    /// next save, and leaves the queue.
+    #[test]
+    fn adds_tracks_added_here() {
+        let root = folder("add");
+        let mut c = collection(&root);
+        let file = root.join("New.mp3");
+        let xml = rofloxbox_library::XmlTrack {
+            location: file.to_string_lossy().into_owned(),
+            ..rofloxbox_library::XmlTrack::from_track(&c.tracks[0])
+        };
+        let xml = rofloxbox_library::XmlTrack {
+            file: rofloxbox_library::ScannedFile { path: file.clone(), ..xml.file.clone() },
+            ..xml
+        };
+        c.add_tracks(vec![xml]);
+        assert_eq!(c.added_to_rekordbox, std::slice::from_ref(&file));
+        let backups = root.join("b");
+        let saved = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        let saved = saved.unwrap();
+        assert_eq!(saved.added_files, std::slice::from_ref(&file));
+        let db = plain(&root);
+        let rows: i64 = db
+            .query_row("SELECT COUNT(*) FROM djmdContent WHERE FileNameL = 'New.mp3'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+        drop(db);
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
+        assert!(c.added_to_rekordbox.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RofLoxBox's analysed sections replace rekordbox's phrases when they
+    /// are to be used for every track, and leave them alone otherwise.
+    #[test]
+    fn analysed_sections_replace_the_files_phrases_when_set_to() {
+        for own in [false, true] {
+            let root = folder(if own { "own-phrases" } else { "file-phrases" });
+            let ext = root.join("share/PIONEER/USBANLZ/a/ANLZ0000.EXT");
+            let theirs = SongStructure {
+                mood: rofloxbox_formats::anlz::Mood::High,
+                end_beat: 8,
+                bank: 0,
+                phrases: Vec::new(),
+                unknown: 0,
+                masked: true,
+                masked_whole: false,
+            };
+            let path = Section::Path("/music/One.wav".into());
+            let file = AnlzFile { sections: vec![path, Section::SongStructure(theirs)] };
+            std::fs::write(&ext, file.to_bytes()).unwrap();
+            let mut c = collection(&root);
+            let one = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap().id;
+            let mark = |start: f64, kind: &str| rofloxbox_library::SectionMark {
+                start,
+                kind: kind.into(),
+            };
+            let analysed = vec![mark(0.0, "Intro"), mark(1.48, "Drop")];
+            c.update_track(one, |t| t.analysed_sections = analysed);
+            let mut snapshot = snapshot(&c);
+            snapshot.own_phrases = own;
+            let backups = root.join("b");
+            let saved = save(&root.join("master.db"), "secret", &snapshot, &backups, false, false);
+            assert_eq!(saved.unwrap().phrases, usize::from(own));
+            let phrases = AnlzFile::open(&ext).unwrap().song_structure().unwrap().phrases.len();
+            assert_eq!(phrases, if own { 2 } else { 0 });
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A track removed in RofLoxBox is removed from rekordbox with its cues
+    /// and playlist entries; the other tracks stay as they were.
+    #[test]
+    fn removes_tracks_removed_here() {
+        let root = folder("remove");
+        let mut c = collection(&root);
+        let one = c.tracks.iter().find(|t| t.path == Path::new("/music/One.wav")).unwrap().id;
+        c.remove_tracks(&[one]);
+        let backups = root.join("b");
+        let saved = save(&root.join("master.db"), "secret", &snapshot(&c), &backups, false, false);
+        let saved = saved.unwrap();
+        assert_eq!(saved.removed, [PathBuf::from("/music/One.wav")]);
+        let db = plain(&root);
+        let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM djmdContent WHERE ID = 't1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM djmdCue WHERE ContentID = 't1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM djmdSongPlaylist WHERE ContentID = 't1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM djmdContent WHERE ID = 't2'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM djmdSongPlaylist WHERE ContentID = 't2'"), 1);
+        drop(db);
+        // Read back: the collection is rekordbox's, without the track.
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
+        assert!(c.removed_from_rekordbox.is_empty());
+        let reread = collection(&root);
+        assert!(reread.tracks.iter().all(|t| t.path != Path::new("/music/One.wav")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2307,7 +2654,7 @@ mod tests {
         let edited = c.tracks.iter().filter(|t| !t.edited.is_empty()).count();
         assert!(saved.tracks <= edited);
         assert_eq!((saved.cues, saved.grids, saved.added, saved.playlists), (0, 0, 0, 0));
-        c.saved_to_rekordbox(&saved.ids, saved.count);
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
 
         // A hot cue, a renamed and reordered playlist, a new one.
         let playlists = c.rekordbox_playlists().unwrap();
@@ -2358,7 +2705,7 @@ mod tests {
             (saved.cues, saved.ids.len(), saved.tracks, saved.grids, saved.added),
             (1 + new_cues, 1, 0, 1, usize::from(new.is_some()))
         );
-        c.saved_to_rekordbox(&saved.ids, saved.count);
+        c.saved_to_rekordbox(&saved.ids, saved.count, &saved.removed, &saved.added_files);
         let again = save(&path, &key, &snapshot(&c), &backups, false, false).unwrap();
         assert!(again.is_empty(), "{again:?}");
 

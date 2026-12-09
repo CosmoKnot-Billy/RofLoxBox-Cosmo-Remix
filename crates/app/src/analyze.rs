@@ -1,4 +1,5 @@
-//! BPM, beat grid and key analysis of collection tracks, in the background.
+//! BPM, beat grid, key and section analysis of collection tracks, in the
+//! background.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,8 +17,24 @@ pub struct Analysed {
     pub overwrite: bool,
     pub grid: Option<Grid>,
     pub key: Option<Key>,
+    /// Its sections, on the grid it has (or the one found when it had
+    /// none, or when replacing it).
+    pub sections: Option<Vec<crate::sections::Section>>,
     /// The audio could not be read.
     pub failed: bool,
+    /// BPM, grid and key were looked for (else only the sections).
+    pub detect: bool,
+}
+
+/// A track to analyse.
+pub struct Job {
+    pub id: u32,
+    pub path: PathBuf,
+    /// Its beat grid (empty: none).
+    pub beats: Vec<(f64, u16)>,
+    /// BPM, beat grid and key are looked for too (else only its sections,
+    /// on its grid).
+    pub detect: bool,
 }
 
 /// A running analysis of some tracks.
@@ -30,13 +47,16 @@ pub struct Analysis {
     working: Arc<Mutex<Vec<u32>>>,
     /// Results taken in so far (counted by whoever takes them).
     pub received: usize,
+    /// BPM, grid and key are looked for (else only sections, quietly).
+    pub detect: bool,
 }
 
 impl Analysis {
     /// Analyses `tracks` (id, file) on a few threads: each decoded track is
     /// held in memory while it is analysed.
-    pub fn start(tracks: Vec<(u32, PathBuf)>, overwrite: bool) -> Self {
+    pub fn start(tracks: Vec<Job>, overwrite: bool) -> Self {
         let total = tracks.len();
+        let detect = tracks.iter().any(|j| j.detect);
         let done = Arc::new(AtomicUsize::new(0));
         let cancelled = Arc::new(AtomicBool::new(false));
         let (tx, results) = channel();
@@ -54,7 +74,7 @@ impl Analysis {
                 work(&queue, &done, &cancelled, &tx, &working, overwrite);
             });
         }
-        Self { total, done, cancelled, results, working, received: 0 }
+        Self { total, done, cancelled, results, working, received: 0, detect }
     }
 
     /// The tracks being analysed right now.
@@ -72,7 +92,7 @@ impl Analysis {
 }
 
 fn work(
-    queue: &Mutex<std::vec::IntoIter<(u32, PathBuf)>>,
+    queue: &Mutex<std::vec::IntoIter<Job>>,
     done: &AtomicUsize,
     cancelled: &AtomicBool,
     tx: &Sender<Analysed>,
@@ -88,20 +108,44 @@ fn work(
         }
     };
     while !cancelled.load(Ordering::Relaxed) {
-        let Some((id, path)) = queue.lock().ok().and_then(|mut q| q.next()) else { break };
+        let Some(job) = queue.lock().ok().and_then(|mut q| q.next()) else { break };
+        let id = job.id;
         set(id, true);
-        let result = match rofloxbox_audio::decode_file(&path) {
+        let result = match rofloxbox_audio::decode_file(&job.path) {
             Ok(audio) => {
                 let samples = audio.to_f32();
-                Analysed {
-                    id,
-                    overwrite,
-                    grid: beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE),
-                    key: detect_key(&samples, audio.sample_rate),
-                    failed: false,
-                }
+                let (grid, key) = if job.detect {
+                    (
+                        beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE),
+                        detect_key(&samples, audio.sample_rate),
+                    )
+                } else {
+                    (None, None)
+                };
+                // The sections on the grid the track ends up with.
+                let beats = match grid {
+                    Some(g) if overwrite || job.beats.is_empty() => crate::deck::straight_beats(
+                        g.first_beat,
+                        u16::from(g.first_number),
+                        g.bpm,
+                        audio.duration_secs(),
+                    ),
+                    _ => job.beats,
+                };
+                let sections = (!beats.is_empty())
+                    .then(|| crate::sections::analyse(&audio, &beats).0)
+                    .filter(|s| !s.is_empty());
+                Analysed { id, overwrite, grid, key, sections, failed: false, detect: job.detect }
             }
-            Err(_) => Analysed { id, overwrite, grid: None, key: None, failed: true },
+            Err(_) => Analysed {
+                id,
+                overwrite,
+                grid: None,
+                key: None,
+                sections: None,
+                failed: true,
+                detect: job.detect,
+            },
         };
         set(id, false);
         if cancelled.load(Ordering::Relaxed) || tx.send(result).is_err() {
@@ -163,7 +207,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("track.wav");
         write_track(&file);
-        let analysis = Analysis::start(vec![(7, file), (8, dir.join("missing.wav"))], true);
+        let job = |id, path| Job { id, path, beats: Vec::new(), detect: true };
+        let analysis = Analysis::start(vec![job(7, file), job(8, dir.join("missing.wav"))], true);
         let mut results: Vec<Analysed> = (0..2)
             .map(|_| analysis.results.recv_timeout(std::time::Duration::from_secs(60)).unwrap())
             .collect();

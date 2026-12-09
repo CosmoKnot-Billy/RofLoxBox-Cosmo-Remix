@@ -265,6 +265,17 @@ impl RofLoxBoxApp {
             editing,
             out: DeckOut::default(),
         };
+        // The overview across the whole deck on top, when the layout says so.
+        let wide = layout.overview_wide && layout.is_shown(DeckElement::Overview);
+        let top = wide.then(|| {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| draw_element(ui, DeckElement::Overview, &mut parts),
+            )
+            .response
+            .rect
+        });
         let area = ui.horizontal_top(|ui| {
             // The side column outside: on the right of a left deck, on the
             // left of a right one, so the two decks mirror each other.
@@ -360,7 +371,10 @@ impl RofLoxBoxApp {
                 }
             }
         });
-        let area = area.response.rect;
+        let area = match top {
+            Some(top) => area.response.rect.union(top),
+            None => area.response.rect,
+        };
 
         let out = parts.out;
         let ctx = ui.ctx().clone();
@@ -684,7 +698,16 @@ fn draw_section_sized(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mu
     let lines: Vec<Vec<DeckElement>> = section
         .lines()
         .iter()
-        .map(|line| line.iter().copied().filter(|e| layout.is_shown(*e)).collect::<Vec<_>>())
+        .map(|line| {
+            line.iter()
+                .copied()
+                // Drawn under the whole deck instead.
+                .filter(|e| {
+                    layout.is_shown(*e)
+                        && !(layout.overview_wide && *e == DeckElement::Overview)
+                })
+                .collect::<Vec<_>>()
+        })
         .filter(|line| !line.is_empty())
         .collect();
     if section == Section::Track {
@@ -933,6 +956,96 @@ fn resize_corner(ui: &mut Ui, section: Section, layout: &DeckLayout, p: &mut Par
 
 /// A target for dropping sections: the end of a row, a new row, the side
 /// column, or `None` to hide them.
+/// A white outline and, in the top corner, how many times it is queued.
+fn queued_badge(ui: &Ui, rect: egui::Rect, times: usize) {
+    let painter = ui.painter();
+    painter.rect_stroke(rect, 4.0, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Inside);
+    let font = egui::FontId::proportional(12.0);
+    let galley = painter.layout_no_wrap(times.to_string(), font, Color32::BLACK);
+    let size = galley.size() + vec2(6.0, 2.0);
+    let corner = egui::Rect::from_min_size(rect.right_top() + vec2(-size.x - 3.0, 3.0), size);
+    painter.rect_filled(corner, 3.0, Color32::WHITE);
+    painter.galley(corner.min + vec2(3.0, 1.0), galley, Color32::BLACK);
+}
+
+/// The track's sections as a row of labels (under the overview), each as
+/// wide as its part of the track, the one playing lit and the ones `queued`
+/// outlined, with how many times. Returns the one clicked (its index) and
+/// the keys held.
+fn section_labels(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    track: &crate::deck::LoadedTrack,
+    queued: &[crate::deck::Queued],
+    position: f64,
+    id: egui::Id,
+) -> Option<(usize, egui::Modifiers)> {
+    ui.painter().rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    if track.sections.is_empty() || track.duration <= 0.0 {
+        return None;
+    }
+    let x_of = |t: f64| rect.left() + (t / track.duration).clamp(0.0, 1.0) as f32 * rect.width();
+    let font = egui::FontId::proportional((rect.height() * 0.62).clamp(9.0, 13.0));
+    let mut clicked = None;
+    for (i, section) in track.sections.iter().enumerate() {
+        let (left, right) = (x_of(section.start) + 1.0, x_of(section.end) - 1.0);
+        let area = egui::Rect::from_x_y_ranges(left..=right.max(left + 2.0), rect.y_range());
+        let length = crate::sections::length_text(section, &track.beats);
+        let response = ui.interact(area, id.with(i), Sense::click()).on_hover_text(format!(
+            "{} · {length}: click to play from here; Shift-click to play it when the section \
+             playing ends (again to play it once more); Shift-Option-click to take one off",
+            section.kind.name()
+        ));
+        let color = section.kind.color();
+        let playing = position >= section.start && position < section.end;
+        let fill = match (playing, response.hovered()) {
+            (true, _) => color.gamma_multiply(0.85),
+            (false, true) => color.gamma_multiply(0.45),
+            (false, false) => color.gamma_multiply(0.22),
+        };
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(area, 3.0, fill);
+        // The name, shorter when it doesn't fit, then the bars, or nothing;
+        // queued, with a badge of how many times.
+        let times = queued.iter().filter(|&&q| q == crate::deck::Queued::Section(i)).count();
+        let badge = (times > 0).then(|| {
+            painter.layout_no_wrap(times.to_string(), font.clone(), Color32::BLACK)
+        });
+        let badge_width = badge.as_ref().map_or(0.0, |b| b.size().x + 8.0);
+        let text_color = if playing { Color32::BLACK } else { color };
+        let bars = track.beats.iter().filter(|b| {
+            b.1 == 1 && b.0 >= section.start - 0.01 && b.0 < section.end - 0.01
+        });
+        let names = [section.kind.name(), section.kind.short_name(), bars.count().to_string()];
+        for name in names {
+            let galley = painter.layout_no_wrap(name, font.clone(), text_color);
+            if galley.size().x + badge_width <= area.width() - 4.0 {
+                let width = galley.size().x + badge_width;
+                let middle = area.center();
+                let at = egui::pos2(middle.x - width / 2.0, middle.y - galley.size().y / 2.0);
+                painter.galley(at, galley.clone(), text_color);
+                if let Some(badge) = &badge {
+                    let left = at.x + galley.size().x + 4.0;
+                    let size = badge.size() + vec2(4.0, 0.0);
+                    let top = area.center().y - size.y / 2.0;
+                    let back = egui::Rect::from_min_size(egui::pos2(left, top), size);
+                    painter.rect_filled(back, 3.0, Color32::WHITE);
+                    painter.galley(back.min + vec2(2.0, 0.0), badge.clone(), Color32::BLACK);
+                }
+                break;
+            }
+        }
+        if times > 0 {
+            let outline = Stroke::new(2.0_f32, Color32::WHITE);
+            painter.rect_stroke(area, 3.0, outline, egui::StrokeKind::Inside);
+        }
+        if response.clicked() {
+            clicked = Some((i, ui.input(|input| input.modifiers)));
+        }
+    }
+    clicked
+}
+
 fn drop_zone(ui: &mut Ui, text: &str, width: f32, place: Option<Place>, moved: &mut Move) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     let hovered = response.dnd_hover_payload::<Section>().is_some();
@@ -1208,7 +1321,9 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             // Below it, with stems, which parts of the track have them (room
             // kept without, so every deck is the same size).
             let strip_height = if compact { 3.0 } else { 4.0 };
-            let below = strip_height + 2.0;
+            // The sections as labels to click (room kept without them too).
+            let labels_height = if compact { 16.0 } else { 20.0 };
+            let below = labels_height + 2.0 + strip_height + 2.0;
             let Some(track) = &deck.track else {
                 let (whole, _) = ui.allocate_exact_size(vec2(width, height + below), Sense::hover());
                 let rect = egui::Rect::from_min_size(whole.min, vec2(width, height));
@@ -1237,8 +1352,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             };
             let shown = engine.display_position_secs(index);
             draw_overview(&ui.painter_at(rect), rect, &track.waveform, shown, track.duration, &markers);
+            let labels = egui::Rect::from_min_size(
+                rect.left_bottom() + vec2(0.0, 2.0),
+                vec2(width, labels_height),
+            );
+            let id = ui.id().with(("section labels", index));
+            let clicked = section_labels(ui, labels, track, &deck.section_queue, shown, id);
             if let Some((layers, h)) = &strip {
-                let under = egui::Rect::from_min_size(rect.left_bottom() + vec2(0.0, 2.0), vec2(width, *h));
+                let under = egui::Rect::from_min_size(
+                    labels.left_bottom() + vec2(0.0, 2.0),
+                    vec2(width, *h),
+                );
                 stems_strip(ui, under, layers);
             }
             if end_warning(ui, p.end_warning, track.duration - shown, playing) == Some(true) {
@@ -1246,13 +1370,31 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 painter.rect_filled(rect, 2.0, RED.gamma_multiply(0.3));
                 painter.rect_stroke(rect, 2.0, Stroke::new(2.0_f32, RED), egui::StrokeKind::Inside);
             }
-            if let Some(pointer) =
-                response.interact_pointer_pos().filter(|_| response.clicked() || response.dragged())
+            if let Some(pointer) = response
+                .interact_pointer_pos()
+                .filter(|p| rect.contains(*p))
+                .filter(|_| response.clicked() || response.dragged())
             {
                 // Needle Lock: no jumping around a playing track.
                 if !(p.needle_lock && playing) {
                     let seconds = overview_time(rect, pointer, track.duration);
                     deck.seek(seconds, engine);
+                }
+            }
+            if let Some((section, modifiers)) = clicked {
+                let item = crate::deck::Queued::Section(section);
+                if modifiers.shift && modifiers.alt {
+                    deck.unqueue(item);
+                } else if modifiers.shift {
+                    // Played when the one playing ends.
+                    deck.queue(item, engine);
+                } else {
+                    let track = deck.track.as_ref();
+                    let start = track.and_then(|t| t.sections.get(section)).map(|s| s.start);
+                    deck.clear_section_queue();
+                    if let Some(start) = start {
+                        deck.play_from(start, engine);
+                    }
                 }
             }
         }
@@ -1292,6 +1434,17 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 .clicked()
             {
                 deck.vinyl = !deck.vinyl;
+            }
+        }
+        E::QueueMode => {
+            if toggle_in(ui, deck.queue_mode, "QUEUE", RED)
+                .on_hover_text(
+                    "SHIFT + a hot cue queues it instead of deleting it: it plays when the \
+                     section playing ends (Shift-click a section to queue that)",
+                )
+                .clicked()
+            {
+                deck.queue_mode = !deck.queue_mode;
             }
         }
         E::Slip => {
@@ -1490,6 +1643,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                             let response = ui
                                 .add_enabled(deck.track.is_some() || deck.pad_mode == PadMode::Sampler, button)
                                 .on_hover_text(face.hover);
+                            // A hot cue queued: outlined, with how many times.
+                            let queued = crate::deck::Queued::HotCue(slot);
+                            let times = deck.times_queued(queued);
+                            if deck.pad_mode == PadMode::HotCue && times > 0 {
+                                queued_badge(ui, response.rect, times);
+                            }
                             let held = &mut p.pad_held[slot];
                             hold_pad(ui, &response, deck.pad_mode, slot, shift_held, held, &mut p.out);
                         }

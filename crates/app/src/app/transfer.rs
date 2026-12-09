@@ -115,6 +115,7 @@ impl RofLoxBoxApp {
                     tracks: tracks.iter().zip(1..).map(|(t, id)| t.to_track(id)).collect(),
                     key_notation: self.config.prefs.key_notation,
                     analysis: self.config.prefs.analysis,
+                    own_phrases: !self.config.prefs.file_sections,
                 };
                 self.status = Some(format!("Copying {} track(s) to {name}…", tracks.len()));
                 self.tree.transfer = Some(Transfer {

@@ -164,6 +164,8 @@ struct Hand {
     cue: Key,
     sync: Key,
     master_tempo: Key,
+    /// With Shift: queue mode (by Master Tempo's key).
+    queue_mode: Key,
     bend_down: Key,
     bend_up: Key,
     jump_back: Key,
@@ -185,6 +187,7 @@ const LEFT: Hand = Hand {
     cue: Key::A,
     sync: Key::Q,
     master_tempo: Key::Num5,
+    queue_mode: Key::Num4,
     bend_down: Key::W,
     bend_up: Key::E,
     jump_back: Key::R,
@@ -206,6 +209,7 @@ const RIGHT: Hand = Hand {
     cue: Key::H,
     sync: Key::Y,
     master_tempo: Key::Num0,
+    queue_mode: Key::Num9,
     bend_down: Key::U,
     bend_up: Key::I,
     jump_back: Key::O,
@@ -263,6 +267,7 @@ fn hand_bindings(side: usize, hand: &Hand, out: &mut Vec<Binding>) {
         (key(SHIFT, hand.load), Deck(D::Load), "Load selected track"),
         (key(hand.vinyl.0, hand.vinyl.1), Deck(D::Vinyl), "Vinyl mode"),
         (None, Deck(D::Slip), "Slip"),
+        (key(SHIFT, hand.queue_mode), Deck(D::QueueMode), "Queue mode"),
         (None, Deck(D::Quantize), "Quantize"),
         (None, Deck(D::TapBpm), "Tap BPM"),
     ] {

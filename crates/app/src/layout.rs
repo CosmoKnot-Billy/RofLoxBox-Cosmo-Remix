@@ -71,7 +71,15 @@ impl Section {
         match self {
             Self::Track => &[&[E::Header], &[E::Title], &[E::Info], &[E::Overview]],
             Self::Play => &[&[E::Cue, E::Play]],
-            Self::Transport => &[&[E::Sync, E::Master, E::Quantize, E::Vinyl, E::Slip]],
+            Self::Transport => &[&[
+                E::Sync,
+                E::Master,
+                E::Quantize,
+                E::MasterTempo,
+                E::Vinyl,
+                E::Slip,
+                E::QueueMode,
+            ]],
             Self::Loop => &[&[E::LoopInOut, E::LoopResize, E::BeatLoops]],
             Self::Jump => &[&[E::BeatJump]],
             Self::Memory => &[&[E::MemoryCall, E::MemorySet]],
@@ -80,7 +88,6 @@ impl Section {
             Self::Tempo => &[
                 &[E::TempoDisplay],
                 &[E::TempoRange],
-                &[E::MasterTempo],
                 &[E::TempoFader],
                 &[E::TempoReset],
                 &[E::Nudge],
@@ -136,6 +143,7 @@ pub enum DeckElement {
     Quantize,
     Vinyl,
     Slip,
+    QueueMode,
     LoopInOut,
     LoopResize,
     BeatLoops,
@@ -161,7 +169,7 @@ pub enum DeckElement {
 
 impl DeckElement {
     #[cfg(test)]
-    pub const ALL: [DeckElement; 30] = [
+    pub const ALL: [DeckElement; 31] = [
         Self::Header,
         Self::Title,
         Self::Info,
@@ -173,6 +181,7 @@ impl DeckElement {
         Self::Quantize,
         Self::Vinyl,
         Self::Slip,
+        Self::QueueMode,
         Self::LoopInOut,
         Self::LoopResize,
         Self::BeatLoops,
@@ -198,7 +207,18 @@ impl DeckElement {
     pub const GROUPS: [(&'static str, &'static [DeckElement]); 10] = [
         ("Track info", &[Self::Header, Self::Title, Self::Info, Self::Overview]),
         ("CUE / Play", &[Self::Cue, Self::Play]),
-        ("Transport", &[Self::Sync, Self::Master, Self::Quantize, Self::Vinyl, Self::Slip]),
+        (
+            "Transport",
+            &[
+                Self::Sync,
+                Self::Master,
+                Self::Quantize,
+                Self::MasterTempo,
+                Self::Vinyl,
+                Self::Slip,
+                Self::QueueMode,
+            ],
+        ),
         ("Loop", &[Self::LoopInOut, Self::LoopResize, Self::BeatLoops]),
         ("Beat jump", &[Self::BeatJump]),
         ("Memory", &[Self::MemoryCall, Self::MemorySet]),
@@ -209,7 +229,6 @@ impl DeckElement {
             &[
                 Self::TempoDisplay,
                 Self::TempoRange,
-                Self::MasterTempo,
                 Self::TempoFader,
                 Self::TempoReset,
                 Self::Nudge,
@@ -231,6 +250,7 @@ impl DeckElement {
             Self::Quantize => "Quantize (Q)",
             Self::Vinyl => "VINYL",
             Self::Slip => "SLIP",
+            Self::QueueMode => "QUEUE (SHIFT + hot cue queues it)",
             Self::LoopInOut => "Loop IN / OUT / RELOOP",
             Self::LoopResize => "Loop ½ / ×2",
             Self::BeatLoops => "Beat loops 1 4 8 16",
@@ -270,6 +290,15 @@ pub enum Place {
     Header,
 }
 
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
 /// Where a deck's sections are, and the controls not shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -296,6 +325,15 @@ pub struct DeckLayout {
     /// side.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stacked: Vec<Section>,
+    /// The overview waveform (with its section labels) on a line of its own
+    /// on top of the deck, as wide as the whole deck, side column included
+    /// (the default, also for layouts saved before it could be chosen).
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub overview_wide: bool,
+    /// Master Tempo (MT) is with the transport buttons. Layouts saved while
+    /// it was in the tempo panel show it there once (see [`Self::repair`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mt_in_transport: bool,
 }
 
 /// The "Default" preset: the controller does the transport, loops, memory
@@ -470,6 +508,8 @@ impl DeckLayout {
             stretch: Vec::new(),
             hidden: Vec::new(),
             stacked: Vec::new(),
+            overview_wide: true,
+            mt_in_transport: true,
         }
     }
 
@@ -502,6 +542,12 @@ impl DeckLayout {
     /// Drops duplicates and empty rows, and puts back sections a saved
     /// layout lacks (where the full layout has them).
     pub fn repair(&mut self) {
+        // MT moved from the tempo panel to the transport buttons: shown in
+        // its new place, whether or not it was hidden in the old one.
+        if !self.mt_in_transport {
+            self.set_shown(DeckElement::MasterTempo, true);
+            self.mt_in_transport = true;
+        }
         let mut seen = Vec::new();
         self.header.retain(|s| {
             let new = s.fits_header() && !seen.contains(s);
@@ -635,6 +681,34 @@ impl DeckLayout {
 mod tests {
     use super::*;
 
+    /// The overview goes across the top of the deck unless turned off, also
+    /// in layouts saved before that could be chosen; turned off, it stays.
+    /// MT, hidden while it was in the tempo panel, shows with the transport
+    /// buttons once; hidden there later, it stays hidden.
+    #[test]
+    fn master_tempo_moves_to_the_transport_buttons() {
+        let mut old: DeckLayout = toml::from_str("hidden = [\"MasterTempo\"]").unwrap();
+        old.repair();
+        assert!(old.is_shown(DeckElement::MasterTempo) && old.mt_in_transport);
+        assert!(Section::Transport.lines()[0].contains(&DeckElement::MasterTempo));
+        old.set_shown(DeckElement::MasterTempo, false);
+        let mut again: DeckLayout = toml::from_str(&toml::to_string(&old).unwrap()).unwrap();
+        again.repair();
+        assert!(!again.is_shown(DeckElement::MasterTempo));
+    }
+
+    #[test]
+    fn the_overview_is_wide_unless_turned_off() {
+        assert!(DeckLayout::default().overview_wide && DeckLayout::four_decks().overview_wide);
+        let saved_before: DeckLayout = toml::from_str("header_right = true").unwrap();
+        assert!(saved_before.overview_wide);
+        let off = DeckLayout { overview_wide: false, ..DeckLayout::default() };
+        let back: DeckLayout = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
+        assert!(!back.overview_wide);
+        let on = toml::to_string(&DeckLayout::default()).unwrap();
+        assert!(!on.contains("overview_wide"), "the default isn't written");
+    }
+
     #[test]
     fn controller_presets_prefer_their_own_port() {
         let preset = |name: &str, controller| LayoutPreset {
@@ -725,6 +799,8 @@ mod tests {
             stretch: vec![],
             hidden: vec![],
             stacked: vec![],
+            overview_wide: true,
+            mt_in_transport: true,
         };
         layout.repair();
         assert_eq!(layout.main[0], vec![S::Loop]);

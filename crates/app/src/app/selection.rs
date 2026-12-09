@@ -181,12 +181,25 @@ impl RofLoxBoxApp {
 
     /// Tracks dropped on a collection playlist.
     pub(super) fn drop_on_playlist(&mut self, drag: &TrackDrag, playlist: u32) {
+        self.drop_on_playlist_at(drag, playlist, None);
+    }
+
+    /// Tracks or files dropped into a playlist in front of the entry at
+    /// `at` (`None`: at the end).
+    pub(super) fn drop_on_playlist_at(
+        &mut self,
+        drag: &TrackDrag,
+        playlist: u32,
+        at: Option<usize>,
+    ) {
         match drag {
-            TrackDrag::Collection(ids) if ids.len() == 1 => self.request_add(ids[0], playlist),
-            TrackDrag::Collection(ids) => self.add_many(ids, playlist),
+            TrackDrag::Collection(ids) if ids.len() == 1 && at.is_none() => {
+                self.request_add(ids[0], playlist)
+            }
+            TrackDrag::Collection(ids) => self.add_many_at(ids, playlist, at),
             // Folders from the file manager: the audio files in them.
             TrackDrag::Files(paths) => {
-                self.add_files_to_playlist(crate::os_drop::audio_files(paths), playlist);
+                self.add_files_to_playlist(crate::os_drop::audio_files(paths), playlist, at);
             }
             // Copied off the stick into the collection first.
             TrackDrag::Usb(..) => self.transfer(drag, super::transfer::Target::Collection(playlist)),
@@ -195,11 +208,20 @@ impl RofLoxBoxApp {
 
     /// Adds tracks to a playlist, leaving out those already in it.
     pub(super) fn add_many(&mut self, ids: &[u32], playlist: u32) {
+        self.add_many_at(ids, playlist, None);
+    }
+
+    /// Like [`Self::add_many`], in front of the entry at `at` (`None`: at the
+    /// end).
+    pub(super) fn add_many_at(&mut self, ids: &[u32], playlist: u32, at: Option<usize>) {
         let present: Vec<u32> =
             self.collection.node(playlist).map(|n| n.tracks.clone()).unwrap_or_default();
         let new: Vec<u32> = ids.iter().copied().filter(|id| !present.contains(id)).collect();
         let skipped = ids.len() - new.len();
-        self.collection.add_to_playlist(playlist, &new);
+        match at {
+            Some(at) => self.collection.insert_into_playlist(playlist, &new, at),
+            None => self.collection.add_to_playlist(playlist, &new),
+        };
         let name = self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
         let already =
             if skipped > 0 { format!(" ({skipped} already in it)") } else { String::new() };

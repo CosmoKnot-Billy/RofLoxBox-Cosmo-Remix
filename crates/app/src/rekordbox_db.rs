@@ -158,6 +158,109 @@ fn open(path: &Path, key: &str) -> Result<Opened> {
     Ok(Opened { library, key: key.to_owned(), count: change_count(&db)? })
 }
 
+/// The layout of a new library, and the rows it starts with.
+const SCHEMA: &str = include_str!("library_schema.sql");
+const DEFAULTS: &str = include_str!("library_defaults.sql");
+
+/// Makes a new, empty library at `path`, encrypted with `key`, with the
+/// `share` folder for analysis files and the list of playlists beside it.
+/// Refuses a library already there. Returns its change count.
+pub fn create(path: &Path, key: &str) -> Result<i64> {
+    if path.exists() {
+        bail!("there is a library at {} already", path.display());
+    }
+    let dir = path.parent().context("a library needs a folder")?;
+    std::fs::create_dir_all(dir.join("share"))?;
+    let db =
+        rusqlite::Connection::open(path).with_context(|| format!("creating {}", path.display()))?;
+    db.pragma_update(None, "key", key.trim())?;
+    let made = (|| -> Result<i64> {
+        let now = now();
+        db.execute_batch(SCHEMA)?;
+        db.execute_batch(&DEFAULTS.replace("{now}", &now))?;
+        let random = |n: usize| -> Result<Vec<u8>> {
+            let mut b = vec![0u8; n];
+            getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
+            Ok(b)
+        };
+        let uuid = || -> Result<String> {
+            let mut b = random(16)?;
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+            Ok(format!(
+                "{}-{}-{}-{}-{}",
+                &hex[0..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..32]
+            ))
+        };
+        let id = random(4)?;
+        let library_id = u32::from_be_bytes([id[0], id[1], id[2], id[3]]).max(1).to_string();
+        let device = uuid()?;
+        let computer = std::process::Command::new("hostname")
+            .output()
+            .ok()
+            .map(|o| {
+                let name = String::from_utf8_lossy(&o.stdout);
+                name.trim().trim_end_matches(".local").to_owned()
+            })
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Computer".into());
+        // The defaults took the first changes.
+        let count = 100;
+        db.execute(
+            "INSERT INTO djmdProperty (DBID, DBVersion, BaseDBDrive, CurrentDBDrive, DeviceID,
+                created_at, updated_at) VALUES (?1, '6000', '', '', ?2, ?3, ?3)",
+            rusqlite::params![library_id, device, now],
+        )?;
+        db.execute(
+            "INSERT INTO djmdDevice (ID, MasterDBID, Name, UUID, rb_data_status,
+                rb_local_data_status, rb_local_deleted, rb_local_synced, rb_local_usn,
+                created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, ?5, ?6, ?6)",
+            rusqlite::params![device, library_id, computer, uuid()?, count, now],
+        )?;
+        db.execute(
+            "INSERT INTO agentRegistry (registry_id, int_1, created_at, updated_at)
+             VALUES ('localUpdateCount', ?1, ?2, ?2)",
+            rusqlite::params![count, now],
+        )?;
+        let share = dir.join("share").to_string_lossy().into_owned();
+        db.execute(
+            "INSERT INTO agentRegistry (registry_id, str_1, created_at, updated_at)
+             VALUES ('SyncAnalysisDataRootPath', ?1, ?2, ?2)",
+            rusqlite::params![share, now],
+        )?;
+        Ok(count)
+    })();
+    drop(db);
+    let count = match made {
+        Ok(count) => count,
+        Err(err) => {
+            let _ = std::fs::remove_file(path);
+            return Err(err);
+        }
+    };
+    let list = dir.join("masterPlaylists6.xml");
+    if !list.exists() {
+        std::fs::write(
+            &list,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\r\n\
+             <MASTER_PLAYLIST Version=\"3.0.0\" AutomaticSync=\"0\">\r\n\
+             \x20 <PRODUCT Name=\"rekordbox\" Version=\"6.8.2\" Company=\"Pioneer DJ\"/>\r\n\
+             \x20 <PLAYLISTS>\r\n\x20 </PLAYLISTS>\r\n</MASTER_PLAYLIST>\r\n",
+        )?;
+    }
+    Ok(count)
+}
+
+/// rekordbox's count of changes to the library at `path` now (read only).
+pub fn current_count(path: &Path, key: &str) -> Result<i64> {
+    change_count(&connect(path, key, false)?)
+}
+
 /// rekordbox's count of changes to its library.
 fn change_count(db: &rusqlite::Connection) -> Result<i64> {
     let count = db

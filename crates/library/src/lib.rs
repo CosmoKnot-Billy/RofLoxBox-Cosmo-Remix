@@ -8,6 +8,7 @@ mod collection;
 mod rekordbox_xml;
 mod scan;
 pub mod serato;
+pub mod side;
 
 pub use collection::{
     Collection, Cue, CueKind, Derived, EditedField, ImportSummary, Node, NodeKind, Place,
@@ -78,9 +79,10 @@ fn move_old_data_dir(old: &Path, new: &Path) {
     }
 }
 
-/// The collection file in [`data_dir`].
+/// The library cache in [`data_dir`]: rekordbox's library as last read
+/// (RofLoxBox's own data is beside it, in [`side::SIDE_FILE`]).
 pub fn collection_path() -> PathBuf {
-    data_dir().join("collection.json")
+    data_dir().join("library-cache.json")
 }
 
 #[cfg(test)]

@@ -42,6 +42,9 @@ pub struct ExportRequest {
     pub key_notation: KeyNotation,
     /// How tracks without rekordbox's analysis are analysed.
     pub analysis: AnalysisMethod,
+    /// RofLoxBox's analysed sections go onto the stick as phrases for every
+    /// track (else only where rekordbox's analysis has none).
+    pub own_phrases: bool,
 }
 
 /// An export running in the background.
@@ -234,7 +237,14 @@ fn put_track(
     let destination = below(&request.root, &file_path);
     copy_file(&track.path, &destination)?;
     let analyze_path = unused_analysis_path(&file_path, &rows.tracks);
-    write_analysis(&request.root, &analyze_path, &file_path, track, request.analysis)?;
+    write_analysis(
+        &request.root,
+        &analyze_path,
+        &file_path,
+        track,
+        request.analysis,
+        request.own_phrases,
+    )?;
 
     let id = rows.tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1;
     let artist_id = name_row(&mut rows.artists, &track.artist, |id, name| Artist { id, name });
@@ -399,6 +409,7 @@ pub(crate) fn write_analysis(
     file_path: &str,
     track: &CollectionTrack,
     method: AnalysisMethod,
+    own_phrases: bool,
 ) -> Result<()> {
     let dat_path = below(root, analyze_path);
     if let Some(parent) = dat_path.parent() {
@@ -410,7 +421,7 @@ pub(crate) fn write_analysis(
             let dat = AnlzFile::open(source)?;
             let ext = AnlzFile::open(source.with_extension("EXT")).ok();
             let two_ex = AnlzFile::open(source.with_extension("2EX")).ok();
-            rekordbox_analysis(dat, ext, two_ex, file_path, track)
+            rekordbox_analysis(dat, ext, two_ex, file_path, track, own_phrases)
         }
         None => {
             let audio = rofloxbox_audio::decode_file(&track.path)
@@ -437,6 +448,7 @@ fn rekordbox_analysis(
     two_ex: Option<AnlzFile>,
     file_path: &str,
     track: &CollectionTrack,
+    own_phrases: bool,
 ) -> (AnlzFile, Option<AnlzFile>, Option<AnlzFile>) {
     // The grid is rewritten only when it was edited in RofLoxBox: compared
     // by tempo markers (the collection keeps the length in whole seconds,
@@ -494,6 +506,17 @@ fn rekordbox_analysis(
                 (Section::SongStructure(_), None) => false,
                 _ => true,
             });
+        }
+        // Sections (set by hand, or RofLoxBox's as set) as phrases on the
+        // grid exported.
+        let existing = ext.song_structure();
+        let marks = crate::sections::phrases_for(track, own_phrases, existing.is_some());
+        let structure = dat
+            .beat_grid()
+            .zip(marks)
+            .and_then(|(g, marks)| crate::sections::song_structure(marks, g, existing));
+        if let Some(structure) = structure {
+            crate::rekordbox_save::put_song_structure(&mut ext, structure);
         }
         let (hot, memory) = collection_cues(track, &original_cues);
         let mut put = Some((hot, memory));
@@ -912,6 +935,9 @@ fn own_analysis(
     // MP3s (401 entries).
     let mut dat = vec![Section::Path(file_path.to_owned()), Section::Vbr(vec![0; 401])];
     let grid = collection_grid(track);
+    // Its sections as phrases (there are none of rekordbox's to keep).
+    let phrases = crate::sections::phrases_for(track, true, false)
+        .and_then(|marks| crate::sections::song_structure(marks, &grid, None));
     if !grid.beats.is_empty() {
         dat.push(Section::BeatGrid(grid));
     }
@@ -941,6 +967,9 @@ fn own_analysis(
             rofloxbox_analysis::waveform::color_overview(&samples, audio.sample_rate);
         let data = overview.iter().flatten().map(|&b| b as u8).collect();
         ext.push(waveform(WaveformKind::ColorPreview, 6, data));
+    }
+    if let Some(phrases) = phrases {
+        ext.push(Section::SongStructure(phrases));
     }
     (AnlzFile { sections: dat }, AnlzFile { sections: ext })
 }
@@ -1183,6 +1212,7 @@ mod export_tests {
             tracks,
             key_notation: KeyNotation::Alphanumeric,
             analysis: AnalysisMethod::RofLoxBox,
+            own_phrases: true,
         };
         let first = collection.tracks[0].clone();
         run(&export(vec![first], None), &AtomicUsize::new(0), &AtomicBool::new(false)).unwrap();
@@ -1252,6 +1282,7 @@ mod export_tests {
             tracks: vec![tracks[0].clone(), tracks[1].clone(), tracks[0].clone()],
             key_notation: KeyNotation::Alphanumeric,
             analysis: AnalysisMethod::Rekordbox,
+            own_phrases: true,
         };
         let result = run(&request, &AtomicUsize::new(0), &AtomicBool::new(false)).unwrap();
         assert_eq!((result.added, result.missing, result.replaced), (2, 0, false));

@@ -393,6 +393,9 @@ pub struct TableOutput {
     /// Dragged playlist entries were dropped in front of the entry at this
     /// position (past the last: at the end).
     pub moved_before: Option<usize>,
+    /// What was dropped there: entries of the list itself (moved), or
+    /// tracks or files from elsewhere (put in there).
+    pub dropped: Option<std::sync::Arc<TrackDrag>>,
     /// The sort or the shown columns changed (worth saving).
     pub layout_changed: bool,
 }
@@ -627,9 +630,10 @@ pub fn track_table(
                             egui::Stroke::new(2.0_f32, color),
                         );
                     }
-                    if crate::widgets::dropped::<TrackDrag>(&response).is_some() {
+                    if let Some(drag) = crate::widgets::dropped::<TrackDrag>(&response) {
                         output.moved_before =
                             Some(if upper != reversed { entry } else { entry + 1 });
+                        output.dropped = Some(drag);
                     }
                 }
                 if options.draggable && response.drag_started() {

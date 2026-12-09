@@ -169,6 +169,15 @@ pub struct HotCue {
     pub color: Color32,
 }
 
+/// Something queued to play when the section playing ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Queued {
+    /// A section, by its place in the track's list.
+    Section(usize),
+    /// A hot cue, by its slot.
+    HotCue(usize),
+}
+
 /// Memory cues and loops per track as rekordbox keeps them (10, as its
 /// manual and CDJs' give).
 pub const REKORDBOX_MEMORY_POINTS: u32 = 10;
@@ -360,17 +369,23 @@ impl LoadedTrack {
     /// Replaces the grid with a straight one at `bpm` that has beat
     /// `number` (1–4) at `anchor`, from the start of the track to its end.
     fn set_straight_grid(&mut self, anchor: f64, number: u16, bpm: f64) {
-        let beat = 60.0 / bpm;
-        // Beats before the anchor, back to the start.
-        let before = (anchor / beat + 1e-9).floor() as i64;
-        let start = anchor - before as f64 * beat;
-        let first = i64::from(number.clamp(1, 4)) - 1 - before;
-        self.beats = (0..)
-            .map(|i: i64| (start + i as f64 * beat, ((first + i).rem_euclid(4) + 1) as u16))
-            .take_while(|b| b.0 < self.duration)
-            .collect();
+        self.beats = straight_beats(anchor, number, bpm, self.duration);
         self.bpm = bpm;
     }
+}
+
+/// Beats `60 / bpm` apart through `anchor` (beat `number` of its bar), from
+/// the start to `duration`.
+pub(crate) fn straight_beats(anchor: f64, number: u16, bpm: f64, duration: f64) -> Vec<(f64, u16)> {
+    let beat = 60.0 / bpm;
+    // Beats before the anchor, back to the start.
+    let before = (anchor / beat + 1e-9).floor() as i64;
+    let start = anchor - before as f64 * beat;
+    let first = i64::from(number.clamp(1, 4)) - 1 - before;
+    (0..)
+        .map(|i: i64| (start + i as f64 * beat, ((first + i).rem_euclid(4) + 1) as u16))
+        .take_while(|b| b.0 < duration)
+        .collect()
 }
 
 /// Beats as rekordbox counts them down: `bars.beats`, e.g. 9 beats = "2.1".
@@ -473,6 +488,8 @@ pub struct Deck {
     /// The hot cue currently held in gate mode.
     gate_held: Option<usize>,
     pub slip: bool,
+    /// Queue mode: SHIFT + a hot cue queues it instead of deleting it.
+    pub queue_mode: bool,
     /// Hot cue pad held while slip mode is on: playback returns on release.
     slip_pad: Option<usize>,
     /// Key shift in semitones.
@@ -494,6 +511,13 @@ pub struct Deck {
     pub grid_edited: bool,
     /// The sections were changed by hand (to save).
     pub sections_changed: bool,
+    /// Sections and hot cues queued to play next, in order: each starts
+    /// when the section playing ends.
+    pub section_queue: Vec<Queued>,
+    /// The jump asked of the engine for the queue (from, to), and how many
+    /// queued jumps it had made when last looked at.
+    sent_jump: Option<(f64, f64)>,
+    jumps_seen: u64,
     /// The beat-grid edit controls are open.
     pub grid_edit: bool,
     /// The memory list shows in the pads' place.
@@ -570,6 +594,7 @@ impl Deck {
             jump_size: 4.0,
             jump_range: 1.0,
             gate_held: None,
+            queue_mode: false,
             slip: false,
             slip_pad: None,
             key_shift: 0,
@@ -582,6 +607,9 @@ impl Deck {
             edited: false,
             grid_edited: false,
             sections_changed: false,
+            section_queue: Vec::new(),
+            sent_jump: None,
+            jumps_seen: 0,
             grid_edit: false,
             memory_list: false,
             prefs: DeckPrefs::default(),
@@ -769,7 +797,91 @@ impl Deck {
         }
     }
 
+    /// Works out the loaded track's sections in the background (it got a
+    /// grid after loading), unless it has some or they were set by hand.
+    pub fn analyse_sections(&mut self) {
+        let (Some(track), Some(audio)) = (&self.track, &self.audio) else { return };
+        if !track.sections.is_empty() || track.sections_edited || track.beats.is_empty() {
+            return;
+        }
+        let (audio, beats) = (audio.clone(), track.beats.clone());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let sections = crate::sections::analyse(&audio, &beats);
+            let _ = tx.send(Detected { grid: None, key: None, sections: Some(sections) });
+        });
+        self.analysing = Some(rx);
+    }
+
+    /// Queues a section or hot cue to play when the section playing ends
+    /// (after those queued before it); queued again, it plays again.
+    pub fn queue(&mut self, item: Queued, engine: &Engine) {
+        if self.section_queue.is_empty() {
+            self.jumps_seen = engine.jumps_made(self.index);
+        }
+        self.section_queue.push(item);
+    }
+
+    /// Takes the last queued play of `item` off the queue.
+    pub fn unqueue(&mut self, item: Queued) {
+        if let Some(at) = self.section_queue.iter().rposition(|&q| q == item) {
+            self.section_queue.remove(at);
+        }
+    }
+
+    /// How many times `item` is queued.
+    pub fn times_queued(&self, item: Queued) -> usize {
+        self.section_queue.iter().filter(|&&q| q == item).count()
+    }
+
+    /// Where a queued section or hot cue starts (`None`: gone).
+    fn queued_start(&self, item: Queued) -> Option<f64> {
+        let track = self.track.as_ref()?;
+        match item {
+            Queued::Section(i) => track.sections.get(i).map(|s| s.start),
+            Queued::HotCue(slot) => track.hot_cues.get(slot).copied().flatten().map(|c| c.seconds),
+        }
+    }
+
+    /// Forgets the sections queued.
+    pub fn clear_section_queue(&mut self) {
+        self.section_queue.clear();
+    }
+
+    /// Keeps the engine's queued jump in step with the queue: from the end
+    /// of the section playing to the start of the next one queued. A jump
+    /// made takes that one off the queue.
+    fn follow_section_queue(&mut self, engine: &mut Engine) {
+        let made = engine.jumps_made(self.index);
+        if made != self.jumps_seen {
+            self.jumps_seen = made;
+            if self.sent_jump.take().is_some() && !self.section_queue.is_empty() {
+                self.section_queue.remove(0);
+            }
+        }
+        // A hot cue deleted since it was queued: off the queue.
+        while let Some(&first) = self.section_queue.first()
+            && self.queued_start(first).is_none()
+        {
+            self.section_queue.remove(0);
+        }
+        let position = engine.position_secs(self.index);
+        let next = self.section_queue.first().and_then(|&q| self.queued_start(q));
+        let wanted = self.track.as_ref().and_then(|track| {
+            crate::sections::queued_jump(&track.sections, next?, position)
+        });
+        if wanted != self.sent_jump {
+            let deck = self.index;
+            engine.send(match wanted {
+                Some((at, to)) => Command::JumpAt { deck, at, to },
+                None => Command::ClearJump { deck },
+            });
+            self.sent_jump = wanted;
+        }
+    }
+
     pub fn poll(&mut self, engine: &mut Engine) {
+        self.follow_section_queue(engine);
         self.follow_waveform_detail();
         if let Some((_, rx)) = &self.loading
             && let Ok(result) = rx.try_recv()
@@ -809,6 +921,8 @@ impl Deck {
                         self.analysing = detect_missing(&track, audio.clone());
                     }
                     self.track = Some(track);
+                    // The engine forgot its queued jump with the old track.
+                    (self.section_queue, self.sent_jump) = (Vec::new(), None);
                     (self.edited, self.grid_edited) = (false, false);
                     self.apply_mixer(engine);
                     self.phase_offset = 0.0;
@@ -830,6 +944,14 @@ impl Deck {
                         grid.bpm,
                     );
                     self.analysed = true;
+                }
+                // Sections on the grid it has now (ones set by hand stay).
+                if let Some((sections, ticks)) = found.sections
+                    && !track.sections_edited
+                    && track.sections.is_empty()
+                {
+                    track.analysed_sections = sections.clone();
+                    (track.sections, track.phrase_ticks) = (sections, ticks);
                 }
                 if let Some(key) = found.key.filter(|_| track.key.is_none()) {
                     track.key = Some(key.camelot());
@@ -1143,11 +1265,35 @@ impl Deck {
                 }
                 engine.send(Command::Seek { deck: self.index, seconds: cue.seconds });
                 engine.send(Command::SetPlaying { deck: self.index, playing: true });
+                // Played straight away: what was queued is dropped.
+                self.section_queue.clear();
             }
             None => {
                 track.hot_cues[slot] = Some(HotCue { seconds: position, color: HOT_CUE_DEFAULT });
                 self.edited = true;
             }
+        }
+    }
+
+    /// Plays from `seconds` (a section's start, clicked): leaves an active
+    /// loop, jumps there and plays, as a hot cue does.
+    pub fn play_from(&mut self, seconds: f64, engine: &mut Engine) {
+        if self.loop_active {
+            self.loop_active = false;
+            engine.send(Command::ClearLoop { deck: self.index });
+        }
+        engine.send(Command::Seek { deck: self.index, seconds });
+        engine.send(Command::SetPlaying { deck: self.index, playing: true });
+    }
+
+    /// SHIFT + hot cue `slot`: queued in queue mode, deleted otherwise.
+    pub fn shift_hot_cue(&mut self, slot: usize, engine: &Engine) {
+        if self.queue_mode {
+            if self.track.as_ref().and_then(|t| t.hot_cues.get(slot).copied().flatten()).is_some() {
+                self.queue(Queued::HotCue(slot), engine);
+            }
+        } else {
+            self.clear_hot_cue(slot);
         }
     }
 
@@ -1876,6 +2022,8 @@ impl Deck {
         if track.sections != before {
             track.sections_edited = true;
             self.sections_changed = true;
+            // Queued by place in the list, which may have changed.
+            self.section_queue.clear();
         }
     }
 
@@ -1885,6 +2033,7 @@ impl Deck {
         track.sections = track.analysed_sections.clone();
         track.sections_edited = false;
         self.sections_changed = true;
+        self.section_queue.clear();
     }
 
     pub fn set_track_gain(&mut self, db: f32, engine: &mut Engine) {
@@ -2194,6 +2343,9 @@ pub enum Stems {
 struct Detected {
     grid: Option<rofloxbox_analysis::beats::Grid>,
     key: Option<rofloxbox_analysis::key::Key>,
+    /// Sections worked out on the grid found (with the phrase starts in
+    /// them), for a track that had none for want of a grid.
+    sections: Option<(Vec<crate::sections::Section>, Vec<f64>)>,
 }
 
 /// Detects the beat grid and/or key `track` lacks, in the background;
@@ -2207,9 +2359,17 @@ fn detect_missing(track: &LoadedTrack, audio: Arc<TrackAudio>) -> Option<Receive
     std::thread::spawn(move || {
         use rofloxbox_analysis::beats::{DEFAULT_RANGE, beat_grid};
         let samples = audio.to_f32();
+        let grid = grid.then(|| beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE)).flatten();
+        // With a grid now, the sections can be worked out too.
+        let sections = grid.map(|g| {
+            let duration = audio.duration_secs();
+            let beats = straight_beats(g.first_beat, u16::from(g.first_number), g.bpm, duration);
+            crate::sections::analyse(&audio, &beats)
+        });
         let found = Detected {
-            grid: grid.then(|| beat_grid(&samples, audio.sample_rate, DEFAULT_RANGE)).flatten(),
+            grid,
             key: key.then(|| rofloxbox_analysis::key::detect_key(&samples, audio.sample_rate)).flatten(),
+            sections,
         };
         let _ = tx.send(found);
     });

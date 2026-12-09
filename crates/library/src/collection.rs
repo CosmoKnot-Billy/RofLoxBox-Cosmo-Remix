@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::rekordbox_xml::{XmlLibrary, XmlNode, XmlTrack};
+use crate::side::{HistoryList, SIDE_FILE, SideStore, TrackExtras};
 use crate::scan::ScannedFile;
 
 /// The name of the folder a rekordbox import puts its playlists in.
@@ -21,6 +22,10 @@ pub struct ImportSummary {
     pub playlists: usize,
     /// Tracks whose file was not found on this computer.
     pub missing: usize,
+    /// Tracks and playlists removed because rekordbox's library doesn't
+    /// have them ([`Collection::mirror_rekordbox`]).
+    pub removed: usize,
+    pub removed_playlists: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -93,6 +98,17 @@ pub struct Track {
     /// they win over the analysis.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sections: Vec<SectionMark>,
+    /// Sections RofLoxBox's analysis found, and the version of the analysis
+    /// that found them (0: none yet).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub analysed_sections: Vec<SectionMark>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub analysed_version: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A section set by hand: where it starts (seconds; it runs to the next
@@ -307,7 +323,9 @@ pub struct Collection {
     pub tracks: Vec<Track>,
     /// Playlists and folders; siblings keep the order of this list.
     pub nodes: Vec<Node>,
-    /// Folders that were added; rescanned to pick up new files.
+    /// Folders that were added; rescanned to pick up new files (kept in
+    /// the side store).
+    #[serde(default)]
     pub folders: Vec<PathBuf>,
     /// rekordbox's count of changes to its library when the `rekordbox`
     /// folder was last read from it (or saved into it); `None` after an
@@ -318,12 +336,88 @@ pub struct Collection {
     /// rekordbox to close, maybe until the next start).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rekordbox_unsaved: bool,
+    /// Files of tracks removed here since rekordbox's library was last read
+    /// or saved into: the next save removes them from it too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_from_rekordbox: Vec<PathBuf>,
+    /// Files of tracks added here since rekordbox's library was last read
+    /// or saved into: the next save adds them to it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_to_rekordbox: Vec<PathBuf>,
+    /// What rekordbox's library had of each track (by file) and of its
+    /// playlists when last read or saved into, as fingerprints: what changed
+    /// here since then is kept when rekordbox changed its library meanwhile
+    /// ([`Collection::merge_rekordbox`]).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub rekordbox_prints: HashMap<PathBuf, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekordbox_playlists_print: Option<u64>,
     next_track: u32,
     next_node: u32,
     #[serde(skip)]
     path: PathBuf,
     #[serde(skip)]
     dirty: bool,
+    /// The side store as last read or written.
+    #[serde(skip)]
+    side: SideStore,
+    /// rekordbox's library is being read in: its tracks are rekordbox's
+    /// already, not ones to add to it.
+    #[serde(skip)]
+    reading_rekordbox: bool,
+    /// Tracks new to the collection (not read in from rekordbox's library)
+    /// since this was last taken: the app analyses them.
+    #[serde(skip)]
+    pub newly_added: Vec<u32>,
+}
+
+/// The collection file from before the library cache and the side store.
+const LEGACY_FILE: &str = "collection.json";
+
+/// The library cache as written: rekordbox's library as RofLoxBox has it,
+/// without RofLoxBox's own data (tracks cleared of it, no play history).
+#[derive(Serialize)]
+struct CacheView<'a> {
+    tracks: Vec<Track>,
+    nodes: Vec<&'a Node>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rekordbox_count: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rekordbox_unsaved: bool,
+    #[serde(skip_serializing_if = "<[PathBuf]>::is_empty")]
+    removed_from_rekordbox: &'a [PathBuf],
+    #[serde(skip_serializing_if = "<[PathBuf]>::is_empty")]
+    added_to_rekordbox: &'a [PathBuf],
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    rekordbox_prints: &'a HashMap<PathBuf, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rekordbox_playlists_print: Option<u64>,
+    next_track: u32,
+    next_node: u32,
+}
+
+/// What saving into rekordbox writes of a track, as a fingerprint.
+fn rekordbox_print(t: &Track) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    (&t.path, &t.title, &t.artist, &t.album, &t.genre, &t.label, &t.comment).hash(&mut h);
+    (t.rating, t.color, &t.key, t.year, t.track_number).hash(&mut h);
+    serde_json::to_vec(&(&t.cues, &t.tempo)).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+/// Playlists and folders (with what they hold), as a fingerprint.
+fn nodes_print(nodes: &[Node]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    serde_json::to_vec(nodes).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path).with_context(|| format!("saving {}", path.display()))
 }
 
 /// Cues, grid, BPM and key: a made track has the original's timing, as the
@@ -343,14 +437,22 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Collection {
-    /// Opens the collection stored at `path`, or an empty one if there is
-    /// no file yet.
+    /// Opens the library cache stored at `path` (an empty one if there is
+    /// no file yet) with RofLoxBox's own data from the side store beside it
+    /// ([`SIDE_FILE`]).
+    ///
+    /// Without a cache but with an older collection file beside it (which
+    /// held both), that is read and split into the two files, and renamed
+    /// so it isn't read again.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut collection: Collection = match std::fs::read(path) {
+        let legacy = path.with_file_name(LEGACY_FILE);
+        let splitting = !path.exists() && legacy.is_file() && legacy != path;
+        let source = if splitting { legacy.as_path() } else { path };
+        let mut collection: Collection = match std::fs::read(source) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("reading {}", path.display()))?,
+                .with_context(|| format!("reading {}", source.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Collection::default(),
-            Err(e) => return Err(e).with_context(|| format!("opening {}", path.display())),
+            Err(e) => return Err(e).with_context(|| format!("opening {}", source.display())),
         };
         collection.path = path.to_path_buf();
         collection.next_track = collection
@@ -358,10 +460,32 @@ impl Collection {
             .max(collection.tracks.iter().map(|t| t.id + 1).max().unwrap_or(1));
         collection.next_node =
             collection.next_node.max(collection.nodes.iter().map(|n| n.id + 1).max().unwrap_or(1));
+        let side_path = collection.side_path();
+        match std::fs::read(&side_path) {
+            Ok(bytes) => {
+                let side: SideStore = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("reading {}", side_path.display()))?;
+                collection.apply_side(side);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("opening {}", side_path.display())),
+        }
+        collection.keep_fixed_folders_on_top();
+        if splitting {
+            collection.dirty = true;
+            collection.save()?;
+            std::fs::rename(&legacy, legacy.with_extension("json.before-split"))?;
+        }
         Ok(collection)
     }
 
-    /// Writes the collection if it changed since it was opened or saved.
+    fn side_path(&self) -> PathBuf {
+        self.path.with_file_name(SIDE_FILE)
+    }
+
+    /// Writes the library cache and the side store if anything changed
+    /// since they were opened or saved: the cache without RofLoxBox's own
+    /// data, which goes into the side store.
     pub fn save(&mut self) -> Result<()> {
         if !self.dirty || self.path.as_os_str().is_empty() {
             return Ok(());
@@ -369,12 +493,166 @@ impl Collection {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec(self)?)?;
-        std::fs::rename(&temporary, &self.path)
-            .with_context(|| format!("saving {}", self.path.display()))?;
+        let side = self.side_snapshot();
+        write_atomically(&self.side_path(), &serde_json::to_vec(&side)?)?;
+        let history = self.history_nodes();
+        let cache = CacheView {
+            tracks: self
+                .tracks
+                .iter()
+                .map(|t| {
+                    let mut t = t.clone();
+                    t.clear_extras();
+                    t
+                })
+                .collect(),
+            nodes: self.nodes.iter().filter(|n| !history.contains(&n.id)).collect(),
+            rekordbox_count: self.rekordbox_count,
+            rekordbox_unsaved: self.rekordbox_unsaved,
+            removed_from_rekordbox: &self.removed_from_rekordbox,
+            added_to_rekordbox: &self.added_to_rekordbox,
+            rekordbox_prints: &self.rekordbox_prints,
+            rekordbox_playlists_print: self.rekordbox_playlists_print,
+            next_track: self.next_track,
+            next_node: self.next_node,
+        };
+        write_atomically(&self.path, &serde_json::to_vec(&cache)?)?;
+        self.side = side;
         self.dirty = false;
         Ok(())
+    }
+
+    /// The history folder and everything in it.
+    fn history_nodes(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent.is_none() && n.kind == NodeKind::Folder && n.name == HISTORY)
+            .map(|n| n.id)
+            .collect();
+        let mut i = 0;
+        while i < out.len() {
+            let parent = out[i];
+            out.extend(self.nodes.iter().filter(|n| n.parent == Some(parent)).map(|n| n.id));
+            i += 1;
+        }
+        out
+    }
+
+    /// Puts the folders RofLoxBox keeps at the top back there: rekordbox's
+    /// folder, if it was moved into another one.
+    fn keep_fixed_folders_on_top(&mut self) {
+        for node in &mut self.nodes {
+            let misplaced = node.parent.is_some() && node.name == REKORDBOX_FOLDER;
+            if misplaced && node.kind == NodeKind::Folder {
+                node.parent = None;
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Puts the side store's data onto the tracks and rebuilds the play
+    /// history from it; it is kept for files not (yet) in the collection.
+    fn apply_side(&mut self, side: SideStore) {
+        let ids: HashMap<PathBuf, u32> =
+            self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
+        for track in &mut self.tracks {
+            if let Some(extras) = side.tracks.get(&track.path) {
+                extras.apply(track, |p| ids.get(p).copied());
+            }
+        }
+        for id in self.history_nodes() {
+            self.nodes.retain(|n| n.id != id);
+        }
+        // (A folder moved into the history once left an empty list behind.)
+        let lists =
+            side.history.iter().filter(|l| l.name != REKORDBOX_FOLDER || !l.tracks.is_empty());
+        for list in lists {
+            let playlist = self.history_playlist(&list.name);
+            let tracks: Vec<u32> = list.tracks.iter().filter_map(|p| ids.get(p).copied()).collect();
+            if let Some(node) = self.node_mut(playlist) {
+                node.tracks = tracks;
+            }
+        }
+        self.folders = side.folders.clone();
+        self.side = side;
+    }
+
+    /// RofLoxBox's own data as it is now: the tracks' and the history's,
+    /// with what the side store has for files not in the collection.
+    fn side_snapshot(&self) -> SideStore {
+        let files: HashMap<u32, PathBuf> =
+            self.tracks.iter().map(|t| (t.id, t.path.clone())).collect();
+        let present: std::collections::HashSet<&PathBuf> = files.values().collect();
+        let mut tracks: std::collections::BTreeMap<PathBuf, TrackExtras> = self
+            .side
+            .tracks
+            .iter()
+            .filter(|(p, _)| !present.contains(p))
+            .map(|(p, x)| (p.clone(), x.clone()))
+            .collect();
+        for track in &self.tracks {
+            let extras = TrackExtras::of(track, |id| files.get(&id).cloned());
+            if !extras.is_empty() {
+                tracks.insert(track.path.clone(), extras);
+            }
+        }
+        let history_folder = self
+            .nodes
+            .iter()
+            .find(|n| n.parent.is_none() && n.kind == NodeKind::Folder && n.name == HISTORY)
+            .map(|n| n.id);
+        let history = self
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Playlist)
+            .filter(|n| history_folder.is_some() && n.parent == history_folder)
+            .map(|n| {
+                let mut files: Vec<PathBuf> =
+                    n.tracks.iter().filter_map(|id| files.get(id).cloned()).collect();
+                // Files not in the collection (yet) stay in the list.
+                let unresolved = self
+                    .side
+                    .history
+                    .iter()
+                    .filter(|l| l.name == n.name)
+                    .flat_map(|l| l.tracks.iter())
+                    .filter(|p| !present.contains(p));
+                files.extend(unresolved.cloned());
+                HistoryList { name: n.name.clone(), tracks: files }
+            })
+            .collect();
+        SideStore { tracks, history, folders: self.folders.clone() }
+    }
+
+    /// After tracks came in: gives the ones the side store has data for
+    /// (but they have none yet) that data, and puts them back where they
+    /// were in the play history.
+    fn resolve_side(&mut self) {
+        let ids: HashMap<PathBuf, u32> =
+            self.tracks.iter().map(|t| (t.path.clone(), t.id)).collect();
+        let side = std::mem::take(&mut self.side);
+        for track in &mut self.tracks {
+            if let Some(extras) = side.tracks.get(&track.path)
+                && TrackExtras::of(track, |_| None) == TrackExtras::default()
+            {
+                extras.apply(track, |p| ids.get(p).copied());
+                self.dirty = true;
+            }
+        }
+        for list in &side.history {
+            let wanted: Vec<u32> = list.tracks.iter().filter_map(|p| ids.get(p).copied()).collect();
+            let playlist = self.history_playlist(&list.name);
+            let Some(node) = self.node_mut(playlist) else { continue };
+            // The list's order, then what was added since.
+            let mut tracks = wanted.clone();
+            tracks.extend(node.tracks.iter().filter(|id| !wanted.contains(id)));
+            if node.tracks != tracks {
+                node.tracks = tracks;
+                self.dirty = true;
+            }
+        }
+        self.side = side;
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -455,6 +733,7 @@ impl Collection {
                 None => {
                     let id = self.next_track;
                     self.next_track += 1;
+                    self.note_added(&file.path, id);
                     self.tracks.push(file.into_track(id));
                     added += 1;
                 }
@@ -512,6 +791,7 @@ impl Collection {
                 self.tracks[i] = track;
             }
             None => {
+                self.note_added(&track.path, id);
                 self.tracks.push(track);
                 for node in &mut self.nodes {
                     if let Some(at) = node.tracks.iter().position(|&t| t == original) {
@@ -541,8 +821,49 @@ impl Collection {
         self.tracks.iter().filter(|t| !t.path.is_file()).map(|t| t.id).collect()
     }
 
-    /// Removes tracks from the collection and from every playlist.
+    /// Removes tracks from the collection and from every playlist; with
+    /// the collection read from rekordbox, from rekordbox's library too on
+    /// the next save.
     pub fn remove_tracks(&mut self, ids: &[u32]) {
+        if self.rekordbox_count.is_some() {
+            for track in self.tracks.iter().filter(|t| ids.contains(&t.id)) {
+                // Never put into rekordbox: nothing to remove there.
+                if let Some(i) = self.added_to_rekordbox.iter().position(|p| p == &track.path) {
+                    self.added_to_rekordbox.remove(i);
+                    continue;
+                }
+                let old = track.rekordbox_path.iter().cloned();
+                self.removed_from_rekordbox.extend(std::iter::once(track.path.clone()).chain(old));
+            }
+        }
+        self.forget_tracks(ids);
+    }
+
+    /// Notes a track new to the collection for adding to rekordbox's
+    /// library (when the collection is read from it, and the track isn't
+    /// one of its own being read in).
+    fn note_added(&mut self, path: &Path, id: u32) {
+        if !self.reading_rekordbox {
+            self.newly_added.push(id);
+        }
+        if self.rekordbox_count.is_some()
+            && !self.reading_rekordbox
+            && !self.added_to_rekordbox.iter().any(|p| p == path)
+        {
+            self.added_to_rekordbox.push(path.to_path_buf());
+        }
+    }
+
+    /// Removes tracks from the collection and every playlist, here only.
+    fn forget_tracks(&mut self, ids: &[u32]) {
+        // Their own data goes too (the side store keeps it only for files
+        // not read yet).
+        for track in self.tracks.iter().filter(|t| ids.contains(&t.id)) {
+            self.side.tracks.remove(&track.path);
+            for list in &mut self.side.history {
+                list.tracks.retain(|p| p != &track.path);
+            }
+        }
         self.tracks.retain(|t| !ids.contains(&t.id));
         for node in &mut self.nodes {
             node.tracks.retain(|t| !ids.contains(t));
@@ -557,6 +878,148 @@ impl Collection {
     pub fn import_rekordbox(&mut self, library: XmlLibrary) -> ImportSummary {
         self.rekordbox_count = None;
         self.import_into(library, REKORDBOX_FOLDER, true)
+    }
+
+    /// Makes the collection rekordbox's library, exactly: reads it like
+    /// [`Collection::import_rekordbox`], then removes every track rekordbox
+    /// doesn't have (by file; the files stay) and every playlist outside the
+    /// `rekordbox` folder and the play history. What RofLoxBox keeps on the
+    /// tracks that stay (sections, gain, edits) stays. A library without any
+    /// tracks changes nothing: that is one read wrong, not one emptied.
+    pub fn mirror_rekordbox(&mut self, library: XmlLibrary) -> ImportSummary {
+        if library.tracks.is_empty() {
+            return ImportSummary::default();
+        }
+        // RofLoxBox's own data as it is now (history lists deleted or
+        // changed since the last save included), to give back afterwards.
+        self.keep_fixed_folders_on_top();
+        self.side = self.side_snapshot();
+        let keep: std::collections::HashSet<PathBuf> =
+            library.tracks.iter().map(|t| t.file.path.clone()).collect();
+        self.reading_rekordbox = true;
+        let mut summary = self.import_rekordbox(library);
+        self.reading_rekordbox = false;
+        // Read again: rekordbox's library is what counts now (tracks added
+        // here and not saved into it go with the rest it doesn't have).
+        self.removed_from_rekordbox.clear();
+        self.added_to_rekordbox.clear();
+        let kept = |t: &Track| {
+            keep.contains(&t.path) || t.rekordbox_path.as_ref().is_some_and(|p| keep.contains(p))
+        };
+        let gone: Vec<u32> = self.tracks.iter().filter(|t| !kept(t)).map(|t| t.id).collect();
+        summary.removed = gone.len();
+        self.forget_tracks(&gone);
+        let other: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent.is_none() && n.name != REKORDBOX_FOLDER && n.name != HISTORY)
+            .map(|n| n.id)
+            .collect();
+        summary.removed_playlists = other.len();
+        for id in other {
+            self.delete(id);
+        }
+        self.resolve_side();
+        self.note_rekordbox_state();
+        summary
+    }
+
+    /// Reads rekordbox's library like [`Collection::mirror_rekordbox`] when
+    /// it changed while RofLoxBox had changes not saved into it yet: both
+    /// sides' changes are kept. Tracks changed here since the last read or
+    /// save keep RofLoxBox's version (also of what rekordbox changed in them),
+    /// the others take rekordbox's; tracks added or removed here stay added
+    /// or removed; the playlists, if changed here, are RofLoxBox's.
+    pub fn merge_rekordbox(&mut self, library: XmlLibrary) -> ImportSummary {
+        if library.tracks.is_empty() {
+            return ImportSummary::default();
+        }
+        let changed: Vec<Track> = self
+            .tracks
+            .iter()
+            .filter(|t| self.rekordbox_prints.get(&t.path) != Some(&rekordbox_print(t)))
+            .cloned()
+            .collect();
+        let playlists = self.rekordbox_subtree();
+        let playlists_changed = self.rekordbox_playlists_print != Some(nodes_print(&playlists));
+        let added = self.added_to_rekordbox.clone();
+        let removed = self.removed_from_rekordbox.clone();
+        let summary = self.mirror_rekordbox(library);
+        for ours in changed {
+            match self.tracks.iter_mut().find(|t| t.path == ours.path) {
+                Some(track) => *track = Track { id: track.id, ..ours },
+                // Added here and not in rekordbox's library yet: back.
+                None if added.contains(&ours.path) => self.tracks.push(ours),
+                // Removed in rekordbox meanwhile.
+                None => {}
+            }
+        }
+        let gone: Vec<u32> =
+            self.tracks.iter().filter(|t| removed.contains(&t.path)).map(|t| t.id).collect();
+        self.forget_tracks(&gone);
+        self.added_to_rekordbox =
+            added.into_iter().filter(|p| self.tracks.iter().any(|t| &t.path == p)).collect();
+        self.removed_from_rekordbox = removed;
+        if playlists_changed && !playlists.is_empty() {
+            for id in self.rekordbox_subtree().iter().map(|n| n.id) {
+                self.nodes.retain(|n| n.id != id);
+            }
+            let present: std::collections::HashSet<u32> =
+                self.tracks.iter().map(|t| t.id).collect();
+            for mut node in playlists {
+                node.tracks.retain(|id| present.contains(id));
+                self.nodes.push(node);
+            }
+        }
+        self.dirty = true;
+        summary
+    }
+
+    /// The `rekordbox` folder (at the top) with everything in it.
+    fn rekordbox_subtree(&self) -> Vec<Node> {
+        let Some(root) = self.nodes.iter().find(|n| {
+            n.parent.is_none() && n.kind == NodeKind::Folder && n.name == REKORDBOX_FOLDER
+        }) else {
+            return Vec::new();
+        };
+        let mut ids = vec![root.id];
+        let mut i = 0;
+        while i < ids.len() {
+            let parent = ids[i];
+            ids.extend(self.nodes.iter().filter(|n| n.parent == Some(parent)).map(|n| n.id));
+            i += 1;
+        }
+        self.nodes.iter().filter(|n| ids.contains(&n.id)).cloned().collect()
+    }
+
+    /// Notes what rekordbox's library has now (just read or saved into):
+    /// every track's and the playlists' fingerprints.
+    pub fn note_rekordbox_state(&mut self) {
+        self.rekordbox_prints =
+            self.tracks.iter().map(|t| (t.path.clone(), rekordbox_print(t))).collect();
+        self.rekordbox_playlists_print = Some(nodes_print(&self.rekordbox_subtree()));
+        self.dirty = true;
+    }
+
+    /// Moves the playlists and folders outside the `rekordbox` folder (but
+    /// not the play history) into it, made when missing: they then go into
+    /// rekordbox's library with it.
+    pub fn adopt_into_rekordbox_folder(&mut self) {
+        let outside: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|n| n.parent.is_none() && n.name != REKORDBOX_FOLDER && n.name != HISTORY)
+            .map(|n| n.id)
+            .collect();
+        let folder = match self.nodes.iter().find(|n| {
+            n.parent.is_none() && n.kind == NodeKind::Folder && n.name == REKORDBOX_FOLDER
+        }) {
+            Some(folder) => folder.id,
+            None => self.create(REKORDBOX_FOLDER, NodeKind::Folder, None),
+        };
+        if !outside.is_empty() {
+            self.move_nodes(&outside, Place::Into(Some(folder)));
+        }
     }
 
     /// The `rekordbox` folder's playlists and folders, the ones at its top
@@ -608,10 +1071,21 @@ impl Collection {
         }
     }
 
-    pub fn saved_to_rekordbox(&mut self, ids: &[(u32, String)], count: i64) {
+    /// `removed` and `added`: the files whose tracks the save removed from
+    /// rekordbox, and added to it.
+    pub fn saved_to_rekordbox(
+        &mut self,
+        ids: &[(u32, String)],
+        count: i64,
+        removed: &[PathBuf],
+        added: &[PathBuf],
+    ) {
         for (node, id) in ids {
             self.set_rekordbox_id(*node, Some(id.clone()));
         }
+        self.removed_from_rekordbox.retain(|p| !removed.contains(p));
+        self.added_to_rekordbox.retain(|p| !added.contains(p));
+        self.note_rekordbox_state();
         self.rekordbox_count = Some(count);
         self.dirty = true;
     }
@@ -637,6 +1111,7 @@ impl Collection {
                 None => {
                     let id = self.next_track;
                     self.next_track += 1;
+                    self.note_added(&xml.file.path, id);
                     self.tracks.push(xml.file.clone().into_track(id));
                     by_path.insert(xml.file.path.clone(), id);
                     summary.added += 1;
@@ -778,6 +1253,24 @@ impl Collection {
     /// folder, or `None` for the top level).
     pub fn create(&mut self, name: &str, kind: NodeKind, parent: Option<u32>) -> u32 {
         let parent = parent.filter(|p| self.node(*p).is_some_and(|n| n.kind == NodeKind::Folder));
+        // With rekordbox's library read, the top is for its folder and the
+        // history: anything else made there goes into rekordbox's folder.
+        let parent = match parent {
+            None if self.rekordbox_count.is_some()
+                && name != HISTORY
+                && name != REKORDBOX_FOLDER =>
+            {
+                self.nodes
+                    .iter()
+                    .find(|n| {
+                        n.parent.is_none()
+                            && n.kind == NodeKind::Folder
+                            && n.name == REKORDBOX_FOLDER
+                    })
+                    .map(|n| n.id)
+            }
+            parent => parent,
+        };
         let id = self.next_node;
         self.next_node += 1;
         self.nodes.push(Node {
@@ -810,6 +1303,18 @@ impl Collection {
         }
         self.nodes.retain(|n| !doomed.contains(&n.id));
         self.dirty = true;
+    }
+
+    /// Puts tracks into a playlist in front of the entry at `at` (past the
+    /// last: at the end). Returns how many.
+    pub fn insert_into_playlist(&mut self, id: u32, tracks: &[u32], at: usize) -> usize {
+        let Some(node) = self.node_mut(id).filter(|n| n.kind == NodeKind::Playlist) else {
+            return 0;
+        };
+        let at = at.min(node.tracks.len());
+        node.tracks.splice(at..at, tracks.iter().copied());
+        self.dirty |= !tracks.is_empty();
+        tracks.len()
     }
 
     /// Appends tracks to a playlist, skipping ones already in it.
@@ -901,6 +1406,24 @@ impl Collection {
                 None => return,
             },
         };
+        // The play history and rekordbox's folder stay at the top, and
+        // nothing goes into the history (RofLoxBox makes its lists). With
+        // rekordbox's library read, nothing else goes to the top either: it
+        // wouldn't be in rekordbox's library, and reading it again drops it.
+        let history = self.history_nodes();
+        if parent.is_some_and(|p| history.contains(&p))
+            || parent.is_none() && self.rekordbox_count.is_some()
+        {
+            return;
+        }
+        let fixed = |n: &Node| {
+            n.parent.is_none()
+                && n.kind == NodeKind::Folder
+                && (n.name == HISTORY || n.name == REKORDBOX_FOLDER)
+        };
+        let ids: Vec<u32> =
+            ids.iter().copied().filter(|&id| !self.node(id).is_some_and(fixed)).collect();
+        let ids = ids.as_slice();
         if parent.is_some_and(|p| self.node(p).is_none_or(|n| n.kind != NodeKind::Folder)) {
             return;
         }
@@ -1239,6 +1762,162 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Saving splits the collection: the cache has rekordbox's library
+    /// only, the side store RofLoxBox's own data (by file), and reopening
+    /// joins them again. Without the cache, the tracks come back from
+    /// rekordbox with that data; an older collection file is split once.
+    #[test]
+    fn own_data_is_kept_beside_the_library_cache() {
+        let dir = std::env::temp_dir().join(format!("rofloxbox-side-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = dir.join("library-cache.json");
+        let mut c = Collection::open(&cache).unwrap();
+        c.merge(vec![scanned("/a.mp3", "A"), scanned("/b.mp3", "B")]);
+        let (a, b) = (c.tracks[0].id, c.tracks[1].id);
+        c.update_track(a, |t| {
+            t.gain_db = Some(-2.5);
+            t.sections = vec![SectionMark { start: 0.0, kind: "Intro".into() }];
+        });
+        c.update_track(b, |t| {
+            let stems = vec!["vocals".into()];
+            t.derived = Some(Derived { original: a, stems, model: "m".into() });
+        });
+        let day = c.history_playlist("2027-01-15");
+        c.add_to_playlist(day, &[b, a]);
+        c.add_folder(Path::new("/music"));
+        c.save().unwrap();
+
+        let cached = std::fs::read_to_string(&cache).unwrap();
+        assert!(!cached.contains("gain_db") && !cached.contains("Intro"));
+        assert!(!cached.contains(HISTORY));
+        let side = std::fs::read_to_string(dir.join(SIDE_FILE)).unwrap();
+        assert!(side.contains("gain_db") && side.contains("2027-01-15") && side.contains("/music"));
+        let reopened = Collection::open(&cache).unwrap();
+        assert_eq!(reopened.tracks, c.tracks);
+        let history = |c: &Collection| -> Vec<Vec<PathBuf>> {
+            let h = c.history_nodes();
+            c.nodes
+                .iter()
+                .filter(|n| h.contains(&n.id) && n.kind == NodeKind::Playlist)
+                .map(|n| n.tracks.iter().map(|id| c.track(*id).unwrap().path.clone()).collect())
+                .collect()
+        };
+        assert_eq!(history(&reopened), [[PathBuf::from("/b.mp3"), PathBuf::from("/a.mp3")]]);
+        assert_eq!(reopened.folders, [PathBuf::from("/music")]);
+
+        // Changed here, then rekordbox read again: the change stays.
+        let mut changed = Collection::open(&cache).unwrap();
+        let day = changed.history_playlist("2027-01-15");
+        let first = changed.node(day).unwrap().tracks[0];
+        changed.remove_playlist_entry(day, 0);
+        let xml_ab = br#"<DJ_PLAYLISTS><COLLECTION>
+            <TRACK TrackID="1" Name="A" Location="file://localhost/a.mp3"/>
+            <TRACK TrackID="2" Name="B" Location="file://localhost/b.mp3"/>
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT"/></PLAYLISTS></DJ_PLAYLISTS>"#;
+        changed.mirror_rekordbox(XmlLibrary::parse(xml_ab).unwrap());
+        let day = changed.history_playlist("2027-01-15");
+        assert!(!changed.node(day).unwrap().tracks.contains(&first));
+
+        // The cache gone: rebuilt from rekordbox, with RofLoxBox's data.
+        std::fs::remove_file(&cache).unwrap();
+        let mut rebuilt = Collection::open(&cache).unwrap();
+        assert!(rebuilt.tracks.is_empty());
+        let xml = br#"<DJ_PLAYLISTS><COLLECTION>
+            <TRACK TrackID="1" Name="A" Location="file://localhost/a.mp3"/>
+            <TRACK TrackID="2" Name="B" Location="file://localhost/b.mp3"/>
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT"/></PLAYLISTS></DJ_PLAYLISTS>"#;
+        rebuilt.mirror_rekordbox(XmlLibrary::parse(xml).unwrap());
+        let a2 = rebuilt.tracks.iter().find(|t| t.path == Path::new("/a.mp3")).unwrap();
+        assert_eq!((a2.gain_db, a2.sections.len()), (Some(-2.5), 1));
+        let b2 = rebuilt.tracks.iter().find(|t| t.path == Path::new("/b.mp3")).unwrap();
+        assert_eq!(b2.derived.as_ref().map(|d| d.original), Some(a2.id));
+        assert_eq!(history(&rebuilt), [[PathBuf::from("/b.mp3"), PathBuf::from("/a.mp3")]]);
+
+        // An older collection file (both in one) is split, once.
+        let old = std::env::temp_dir().join(format!("rofloxbox-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(LEGACY_FILE), serde_json::to_vec(&c).unwrap()).unwrap();
+        let split = Collection::open(&old.join("library-cache.json")).unwrap();
+        assert_eq!(split.tracks, c.tracks);
+        assert!(old.join("library-cache.json").is_file() && old.join(SIDE_FILE).is_file());
+        assert!(!old.join(LEGACY_FILE).exists());
+        assert!(old.join("collection.json.before-split").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&old);
+    }
+
+    /// Reading rekordbox's library after it changed while RofLoxBox had
+    /// changes to save keeps both: what changed here stays RofLoxBox's, what
+    /// changed only there is rekordbox's, and queued additions and removals
+    /// stay queued.
+    #[test]
+    fn a_changed_library_is_merged_with_the_changes_here() {
+        let library = |b_title: &str, with_c: bool| {
+            let c = if with_c {
+                r#"<TRACK TrackID="3" Name="C" Location="file://localhost/c.mp3"/>"#
+            } else {
+                ""
+            };
+            let xml = format!(
+                r#"<DJ_PLAYLISTS><COLLECTION>
+                <TRACK TrackID="1" Name="A" Location="file://localhost/a.mp3"/>
+                <TRACK TrackID="2" Name="{b_title}" Location="file://localhost/b.mp3"/>{c}
+              </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT"/></PLAYLISTS></DJ_PLAYLISTS>"#
+            );
+            XmlLibrary::parse(xml.as_bytes()).unwrap()
+        };
+        let mut c = Collection::default();
+        c.mirror_rekordbox(library("B", true));
+        c.rekordbox_count = Some(1);
+        let id = |c: &Collection, path: &str| {
+            c.tracks.iter().find(|t| t.path == Path::new(path)).map(|t| t.id)
+        };
+        let a = id(&c, "/a.mp3").unwrap();
+        c.update_track(a, |t| t.rating = 4);
+        c.merge(vec![scanned("/new.mp3", "New")]);
+        c.remove_tracks(&[id(&c, "/c.mp3").unwrap()]);
+        // Meanwhile rekordbox renamed B (and still has C).
+        c.merge_rekordbox(library("B (edit)", true));
+        assert_eq!(c.track(a).unwrap().rating, 4, "changed here: RofLoxBox's");
+        let b = id(&c, "/b.mp3").unwrap();
+        assert_eq!(c.track(b).unwrap().title, "B (edit)", "changed there only: rekordbox's");
+        assert!(id(&c, "/new.mp3").is_some(), "added here: still there");
+        assert_eq!(c.added_to_rekordbox, [PathBuf::from("/new.mp3")]);
+        assert!(id(&c, "/c.mp3").is_none(), "removed here: still gone");
+        assert_eq!(c.removed_from_rekordbox, [PathBuf::from("/c.mp3")]);
+    }
+
+    /// The history and rekordbox's folder stay at the top, nothing goes
+    /// into the history, and (rekordbox's library read) nothing else goes to
+    /// the top; rekordbox's folder found inside another goes back up.
+    #[test]
+    fn the_fixed_folders_stay_on_top() {
+        let mut c = Collection { rekordbox_count: Some(1), ..Collection::default() };
+        let history = c.create(HISTORY, NodeKind::Folder, None);
+        let day = c.history_playlist("2027-01-15");
+        let rekordbox = c.create(REKORDBOX_FOLDER, NodeKind::Folder, None);
+        let set = c.create("Set", NodeKind::Playlist, Some(rekordbox));
+        c.move_nodes(&[rekordbox], Place::Into(Some(history)));
+        c.move_nodes(&[set], Place::Into(Some(history)));
+        c.move_nodes(&[set], Place::Into(None));
+        c.move_nodes(&[set], Place::Before(day));
+        assert_eq!(c.node(rekordbox).unwrap().parent, None);
+        assert_eq!(c.node(set).unwrap().parent, Some(rekordbox));
+        let made = c.create("New", NodeKind::Playlist, None);
+        assert_eq!(c.node(made).unwrap().parent, Some(rekordbox), "made at the top: inside");
+        // Put there anyway (as before these rules): back on top on reading.
+        c.nodes.iter_mut().find(|n| n.id == rekordbox).unwrap().parent = Some(history);
+        let xml = br#"<DJ_PLAYLISTS><COLLECTION>
+            <TRACK TrackID="1" Name="A" Location="file://localhost/a.mp3"/>
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT"/></PLAYLISTS></DJ_PLAYLISTS>"#;
+        c.mirror_rekordbox(XmlLibrary::parse(xml).unwrap());
+        let top: Vec<&str> =
+            c.nodes.iter().filter(|n| n.parent.is_none()).map(|n| n.name.as_str()).collect();
+        assert!(top.contains(&REKORDBOX_FOLDER) && top.contains(&HISTORY));
+        assert!(c.side_snapshot().history.iter().all(|l| l.name != REKORDBOX_FOLDER));
+    }
+
     #[test]
     fn grid_expands_to_beats_with_bar_positions() {
         let mut c = Collection::default();
@@ -1280,5 +1959,64 @@ mod tests {
         c.import_rekordbox(XmlLibrary::parse(xml).unwrap());
         assert_eq!(c.tree().iter().filter(|(_, n)| n.name == "Set").count(), 1);
         assert_eq!(c.tracks.len(), 2);
+    }
+
+    /// Mirroring makes the collection rekordbox's: tracks it doesn't have
+    /// go (with playlists outside its folder, but not the history), the
+    /// ones it has keep RofLoxBox's own data, and tracks removed here are
+    /// noted for removing from rekordbox.
+    #[test]
+    fn mirroring_rekordbox_keeps_exactly_its_tracks() {
+        let xml = br#"<DJ_PLAYLISTS><COLLECTION>
+            <TRACK TrackID="7" Name="A" Location="file://localhost/a.mp3"/>
+            <TRACK TrackID="8" Name="B" Location="file://localhost/b.mp3"/>
+          </COLLECTION><PLAYLISTS><NODE Type="0" Name="ROOT">
+            <NODE Name="Set" Type="1" KeyType="0"><TRACK Key="7"/></NODE>
+          </NODE></PLAYLISTS></DJ_PLAYLISTS>"#;
+        let mut c = Collection::default();
+        c.merge(vec![scanned("/a.mp3", "A"), scanned("/gone.mp3", "Gone")]);
+        let (a, gone) = (c.tracks[0].id, c.tracks[1].id);
+        c.update_track(a, |t| t.gain_db = Some(-3.0));
+        let usb = c.create("USB stick", NodeKind::Folder, None);
+        let copied = c.create("Copied", NodeKind::Playlist, Some(usb));
+        c.add_to_playlist(copied, &[gone]);
+        c.history_playlist("2027-01-15");
+
+        let summary = c.mirror_rekordbox(XmlLibrary::parse(xml).unwrap());
+        assert_eq!((summary.removed, summary.removed_playlists), (1, 1));
+        let titles: Vec<&str> = c.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["A", "B"]);
+        assert_eq!(c.track(a).unwrap().gain_db, Some(-3.0));
+        let top: Vec<&str> =
+            c.nodes.iter().filter(|n| n.parent.is_none()).map(|n| n.name.as_str()).collect();
+        assert!(top.contains(&REKORDBOX_FOLDER) && top.contains(&HISTORY));
+        assert!(!top.contains(&"USB stick"));
+
+        // Removed here (read from rekordbox): noted for rekordbox, until a
+        // save took it or rekordbox is read again.
+        c.rekordbox_count = Some(1);
+        c.remove_tracks(&[a]);
+        assert_eq!(c.removed_from_rekordbox, [PathBuf::from("/a.mp3")]);
+        c.saved_to_rekordbox(&[], 2, &[PathBuf::from("/a.mp3")], &[]);
+        assert!(c.removed_from_rekordbox.is_empty());
+
+        // Added here: queued for rekordbox (tracks read from it never are);
+        // removed again before a save, it just leaves the queue.
+        assert!(c.added_to_rekordbox.is_empty(), "rekordbox's own tracks aren't queued");
+        c.newly_added.clear();
+        c.merge(vec![scanned("/new.mp3", "New"), scanned("/other.mp3", "Other")]);
+        assert_eq!(c.newly_added.len(), 2, "new tracks are noted for analysing");
+        assert_eq!(c.added_to_rekordbox, [PathBuf::from("/new.mp3"), PathBuf::from("/other.mp3")]);
+        let other = c.tracks.iter().find(|t| t.title == "Other").unwrap().id;
+        c.remove_tracks(&[other]);
+        assert_eq!(c.added_to_rekordbox, [PathBuf::from("/new.mp3")]);
+        assert!(c.removed_from_rekordbox.is_empty());
+        c.saved_to_rekordbox(&[], 3, &[], &[PathBuf::from("/new.mp3")]);
+        assert!(c.added_to_rekordbox.is_empty());
+
+        // A library read without tracks changes nothing.
+        let (tracks, nodes) = (c.tracks.len(), c.nodes.len());
+        assert_eq!(c.mirror_rekordbox(XmlLibrary::default()).removed, 0);
+        assert_eq!((c.tracks.len(), c.nodes.len()), (tracks, nodes));
     }
 }

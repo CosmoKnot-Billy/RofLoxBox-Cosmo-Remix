@@ -555,7 +555,7 @@ impl RofLoxBoxApp {
                     id
                 });
                 let count = missing.len();
-                self.add_files_to_playlist(missing, playlist);
+                self.add_files_to_playlist(missing, playlist, None);
                 let name =
                     self.collection.node(playlist).map_or_else(String::new, |n| n.name.clone());
                 self.status = Some(format!("Adding {count} track(s) to {name}"));

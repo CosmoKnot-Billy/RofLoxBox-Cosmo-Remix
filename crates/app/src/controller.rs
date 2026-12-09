@@ -354,6 +354,16 @@ impl Controller {
                 }
                 continue;
             }
+            // A pressed button may change lights itself (a pad with Shift
+            // darkens, expecting its hot cue deleted): every light is sent
+            // again, as it should be. A turned knob only its own.
+            match message {
+                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } => self.sent.clear(),
+                MidiMessage::ControlChange { channel, control, .. } => {
+                    self.sent.remove(&(0xb0 | (channel & 0x0f), control));
+                }
+                _ => {}
+            }
             events.extend(self.translator.translate(message));
         }
         events

@@ -19,17 +19,46 @@ pub struct OsDrag {
     /// Dropped this frame: given to what's under the pointer, or else to
     /// the collection (see [`OsDrag::unclaimed`]).
     dropped: Option<Vec<PathBuf>>,
+    /// Developer aid: a file drag played as the system would report it.
+    scripted: Option<ScriptedFileDrop>,
+}
+
+/// Developer aid: `ROFLOXBOX_DROP_FILES="x,y,delay s,file|file…"` drags the
+/// files from the file manager over the point (in points) for a moment
+/// once the app has run `delay` seconds, and drops them there.
+struct ScriptedFileDrop {
+    at: egui::Pos2,
+    start: std::time::Instant,
+    files: Vec<PathBuf>,
+    step: u32,
 }
 
 impl OsDrag {
+    pub fn new() -> Self {
+        let scripted = std::env::var("ROFLOXBOX_DROP_FILES").ok().and_then(|text| {
+            let mut parts = text.splitn(4, ',');
+            let mut number = || parts.next()?.trim().parse::<f32>().ok();
+            let (x, y, delay) = (number()?, number()?, number()?);
+            let files = parts.next()?.split('|').map(PathBuf::from).collect();
+            Some(ScriptedFileDrop {
+                at: egui::pos2(x, y),
+                start: std::time::Instant::now() + std::time::Duration::from_secs_f32(delay),
+                files,
+                step: 0,
+            })
+        });
+        Self { scripted, ..Self::default() }
+    }
+
     /// Before a frame: files over the window move the pointer and are the
     /// drag; dropped, they are let go of there.
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let scripted_at = self.play_scripted(ctx, raw);
         let dropped: Vec<PathBuf> =
             std::mem::take(&mut raw.dropped_files).into_iter().filter_map(|f| f.path).collect();
         let hovered: Vec<PathBuf> =
             raw.hovered_files.iter().filter_map(|f| f.path.clone()).collect();
-        let pointer = pointer(ctx, raw);
+        let pointer = scripted_at.or_else(|| pointer(ctx, raw));
         if !dropped.is_empty() {
             egui::DragAndDrop::set_payload(ctx, TrackDrag::Files(dropped.clone()));
             if let Some(pos) = pointer {
@@ -60,6 +89,38 @@ impl OsDrag {
             egui::DragAndDrop::clear_payload(ctx);
             raw.events.push(egui::Event::PointerGone);
         }
+    }
+
+    /// The scripted file drag's next frame (hovering, then dropped), and
+    /// where its pointer is; `None` when there is none (any more).
+    fn play_scripted(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+    ) -> Option<egui::Pos2> {
+        let drop = self.scripted.as_mut()?;
+        ctx.request_repaint();
+        if std::time::Instant::now() < drop.start {
+            return None;
+        }
+        let file =
+            |path: &PathBuf| egui::HoveredFile { path: Some(path.clone()), ..Default::default() };
+        drop.step += 1;
+        match drop.step {
+            1..=20 => raw.hovered_files = drop.files.iter().map(file).collect(),
+            21 => {
+                raw.dropped_files = drop
+                    .files
+                    .iter()
+                    .map(|p| egui::DroppedFile { path: Some(p.clone()), ..Default::default() })
+                    .collect();
+            }
+            _ => {
+                self.scripted = None;
+                return None;
+            }
+        }
+        Some(drop.at)
     }
 
     /// After a frame: files dropped where nothing took them.

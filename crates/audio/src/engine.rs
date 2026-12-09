@@ -253,6 +253,16 @@ pub enum Command {
     ClearLoop {
         deck: usize,
     },
+    /// Once playback reaches `at` (seconds, going forward), it carries on
+    /// from `to`, on the very sample: a section queued to play next.
+    JumpAt {
+        deck: usize,
+        at: f64,
+        to: f64,
+    },
+    ClearJump {
+        deck: usize,
+    },
     /// Channel fader, 0.0–1.0.
     SetVolume {
         deck: usize,
@@ -345,6 +355,8 @@ struct DeckMeter {
     /// and how fast that runs (track seconds per second).
     slip_secs: AtomicU64,
     slip_speed: AtomicU64,
+    /// How many queued jumps ([`Command::JumpAt`]) have been made.
+    jumped: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -611,6 +623,11 @@ impl Engine {
         f64::from_bits(self.shared.decks[deck].speed.load(Ordering::Relaxed)) != 0.0
     }
 
+    /// How many queued jumps ([`Command::JumpAt`]) the deck has made.
+    pub fn jumps_made(&self, deck: usize) -> u64 {
+        self.shared.decks[deck].jumped.load(Ordering::Relaxed)
+    }
+
     pub fn is_playing(&self, deck: usize) -> bool {
         self.shared.decks[deck].playing.load(Ordering::Relaxed)
     }
@@ -721,6 +738,10 @@ struct DeckState {
     braking: bool,
     /// Loop in source frames.
     loop_frames: Option<(f64, f64)>,
+    /// A queued jump in source frames: from where, to where.
+    jump_frames: Option<(f64, f64)>,
+    /// Queued jumps made so far.
+    jumped: u64,
     volume: f32,
     trim: f32,
     eq: Equalizer,
@@ -921,6 +942,8 @@ impl Mixer {
             brake_secs: 0.0,
             braking: false,
             loop_frames: None,
+            jump_frames: None,
+            jumped: 0,
             volume: 1.0,
             trim: 1.0,
             eq: Equalizer::new(rate as f32),
@@ -992,6 +1015,7 @@ impl Mixer {
                     ([1.0; crate::stems::PARTS], [1.0; crate::stems::PARTS]);
                 (d.position, d.playing, d.nudge, d.target, d.held, d.loop_frames) =
                     (0.0, false, 0.0, None, false, None);
+                d.jump_frames = None;
                 (d.velocity, d.braking, d.coasting) = (0.0, false, false);
                 (d.gate, d.gate_open) = (1.0, true);
             }
@@ -1102,6 +1126,14 @@ impl Mixer {
                 }
             }
             Command::ClearLoop { deck } => self.decks[deck].loop_frames = None,
+            Command::JumpAt { deck, at, to } => {
+                let d = &mut self.decks[deck];
+                if let Some(audio) = &d.audio {
+                    let rate = f64::from(audio.sample_rate);
+                    d.jump_frames = Some((at * rate, to * rate));
+                }
+            }
+            Command::ClearJump { deck } => self.decks[deck].jump_frames = None,
             Command::SetVolume { deck, level } => self.decks[deck].volume = level,
             Command::SetTrim { deck, gain } => self.decks[deck].trim = gain,
             Command::SetEq { deck, band, db } => self.decks[deck].eq.set_gain(band.min(2), db),
@@ -1658,6 +1690,7 @@ impl Mixer {
             meter.published_nanos.store(now, Ordering::Relaxed);
             store_f64(&meter.position_secs, position);
             meter.playing.store(deck.playing, Ordering::Relaxed);
+            meter.jumped.store(deck.jumped, Ordering::Relaxed);
             meter.bending.store(deck.jog_bend != 0.0 || deck.coasting, Ordering::Relaxed);
             let slip = if deck.was_slipping { deck.shadow / rate } else { f64::NAN };
             let previous = f64::from_bits(meter.slip_secs.load(Ordering::Relaxed));
@@ -1980,6 +2013,7 @@ fn move_buffer(deck: &mut DeckState, frames: f64, rate: f64) -> bool {
         {
             position = start + (position - end) % (end - start);
         }
+        position = take_jump(deck, deck.position, position);
         position = position.max(0.0);
         if position >= length {
             position = length;
@@ -1995,6 +2029,19 @@ fn move_buffer(deck: &mut DeckState, frames: f64, rate: f64) -> bool {
     true
 }
 
+/// Playback moving forward from `before` to `after`: past the queued jump's
+/// point, it carries on as far past its target (and the jump is done).
+fn take_jump(deck: &mut DeckState, before: f64, after: f64) -> f64 {
+    match deck.jump_frames {
+        Some((at, to)) if before < at && after >= at => {
+            deck.jump_frames = None;
+            deck.jumped += 1;
+            to + (after - at)
+        }
+        _ => after,
+    }
+}
+
 /// A deck's record moves on a frame: round its loop at either end, going
 /// forward or (spun back) backward, not past the track's ends. A held
 /// record goes round with its target (see [`Command::JogMove`]).
@@ -2008,6 +2055,9 @@ fn advance(deck: &mut DeckState, frames: f64) {
             || deck.velocity < 0.0 && before >= start && deck.position < start)
     {
         deck.position = start + (deck.position - start).rem_euclid(end - start);
+    }
+    if deck.velocity > 0.0 {
+        deck.position = take_jump(deck, before, deck.position);
     }
     deck.position = deck.position.max(0.0);
     if deck.position >= frames {
@@ -2084,6 +2134,28 @@ mod tests {
         }
         assert!(!shared.decks[0].playing.load(Ordering::Relaxed));
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    /// A queued jump is made on the sample its point is reached, once:
+    /// playback carries on past its target as far as it went past the point.
+    #[test]
+    fn queued_jumps_land_on_the_sample() {
+        let (mut mixer, mut tx, shared) = mixer(1_000);
+        let audio = Arc::new(TrackAudio::new(1_000, vec![0.1; 10_000 * 2]));
+        tx.push(Command::Load { deck: 1, audio }).unwrap();
+        tx.push(Command::Seek { deck: 1, seconds: 0.5 }).unwrap();
+        tx.push(Command::JumpAt { deck: 1, at: 1.0, to: 6.0 }).unwrap();
+        tx.push(Command::SetPlaying { deck: 1, playing: true }).unwrap();
+        let mut out = vec![0f32; 700 * 2];
+        mixer.render(&mut out, 2);
+        // 0.7 s from 0.5: 0.5 s to the point, 0.2 s past the target.
+        assert!((position(&shared, 1) - 6.2).abs() < 1e-9, "{}", position(&shared, 1));
+        assert_eq!(shared.decks[1].jumped.load(Ordering::Relaxed), 1);
+        // Done: passing the point again plays on.
+        tx.push(Command::Seek { deck: 1, seconds: 0.9 }).unwrap();
+        mixer.render(&mut out, 2);
+        assert!((position(&shared, 1) - 1.6).abs() < 1e-9, "{}", position(&shared, 1));
+        assert_eq!(shared.decks[1].jumped.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -306,7 +306,7 @@ impl RofLoxBoxApp {
             source: Source::Collection,
             collection: Collection::default(),
             collection_view: CollectionView::default(),
-            os_drag: crate::os_drop::OsDrag::default(),
+            os_drag: crate::os_drop::OsDrag::new(),
             scripted_drag: crate::os_drop::ScriptedDrag::from_env(),
             explorer: Default::default(),
             search: String::new(),
@@ -1297,7 +1297,8 @@ impl RofLoxBoxApp {
                 deck.hot_cue_pressed(usize::from(n), true, engine)
             }
             (A::HotCueGateMode, _) if pressed => deck.hot_cue_gate = !deck.hot_cue_gate,
-            (A::HotCueDelete(n), _) if pressed => deck.clear_hot_cue(usize::from(n)),
+            (A::HotCueDelete(n), _) if pressed => deck.shift_hot_cue(usize::from(n), engine),
+            (A::QueueMode, _) if pressed => deck.queue_mode = !deck.queue_mode,
             (A::MemoryPrev, _) if pressed => deck.memory_call(false, engine),
             (A::MemoryNext, _) if pressed => deck.memory_call(true, engine),
             (A::MemorySet, _) if pressed => deck.memory_set(engine),
@@ -1645,6 +1646,7 @@ impl RofLoxBoxApp {
                 && playing
                 && (deck.is_scratching() || deck.loop_active || deck.slip_held());
             set(DeckFeedback::Slip, on(deck.slip && (!slipping || flash)));
+            set(DeckFeedback::QueueMode, on(deck.queue_mode));
             set(DeckFeedback::KeySync, on(deck.key_synced));
             for pad in 0..8u8 {
                 let slot = self.effects.sampler_slot(d, pad);
@@ -2343,6 +2345,13 @@ impl RofLoxBoxApp {
                 })
                 .inner;
             ui.separator();
+            if ui
+                .checkbox(&mut layout.overview_wide, "Overview across the whole deck")
+                .on_hover_text("On a line of its own on top of the deck, side column included")
+                .changed()
+            {
+                changed = true;
+            }
             for section in crate::layout::Section::ALL.into_iter().filter(|s| s.can_stack()) {
                 let mut stacked = layout.is_stacked(section);
                 let label = format!("{} one on the other", section.label());

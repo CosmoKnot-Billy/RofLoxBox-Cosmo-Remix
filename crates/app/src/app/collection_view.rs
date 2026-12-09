@@ -8,7 +8,7 @@ use rofloxbox_library::{CueKind, NodeKind, Place, Scan};
 use eframe::egui::{self, RichText, Stroke, Ui};
 
 use super::{RofLoxBoxApp, Focus, WARN};
-use crate::browser::{Row, Sort, TableOptions, TrackColumn, sort_rows, track_table};
+use crate::browser::{Row, Sort, TableOptions, TrackColumn, TrackDrag, sort_rows, track_table};
 
 /// Browser state for the collection.
 #[derive(Default)]
@@ -26,6 +26,18 @@ pub struct CollectionView {
     pending_duplicate: Option<(u32, u32)>,
     /// A rekordbox XML file being read.
     xml: Option<std::sync::mpsc::Receiver<anyhow::Result<rofloxbox_library::XmlLibrary>>>,
+    /// What `xml` reads is rekordbox's own library: the collection becomes
+    /// exactly that (an XML file is merged in instead).
+    xml_is_library: bool,
+    /// ...keeping RofLoxBox's changes not saved into it yet (rekordbox changed
+    /// it meanwhile); then they are saved.
+    xml_keeps_changes: bool,
+    /// Watching rekordbox's library for changes made there: when it was
+    /// last looked at, and a look under way (its change count).
+    rekordbox_looked: Option<std::time::Instant>,
+    rekordbox_look: Option<std::sync::mpsc::Receiver<anyhow::Result<i64>>>,
+    /// A library being made where there was none: its key and change count.
+    library_made: Option<std::sync::mpsc::Receiver<anyhow::Result<(String, i64)>>>,
     /// Serato's libraries found on this computer, and when they were looked
     /// for (again every few seconds while the menu shows them).
     serato_found: Option<(std::time::Instant, Vec<PathBuf>)>,
@@ -61,9 +73,17 @@ pub struct CollectionView {
     /// BPM, beat grid and key analysis running, with (tracks given a grid
     /// or key, files that could not be read) so far.
     analysis: Option<(crate::analyze::Analysis, usize, usize)>,
+    /// Tracks added to the collection waiting for the analysis running to
+    /// finish, to be analysed next.
+    analysis_waiting: Vec<u32>,
+    /// Tracks with a grid whose sections are to be worked out (and stored)
+    /// once no other analysis runs; looked for once a session.
+    sections_waiting: Vec<u32>,
+    sections_looked_for: bool,
     /// Files dropped on a playlist that go into it once the scan reading
-    /// them is done: (playlist, files).
-    pending_adds: Vec<(u32, Vec<PathBuf>)>,
+    /// them is done: (playlist, files, in front of which entry; `None`: at
+    /// the end).
+    pending_adds: Vec<(u32, Vec<PathBuf>, Option<usize>)>,
     /// Playlists and folders picked by Cmd/Ctrl- or Shift-clicking (or one
     /// clicked), to move or delete together.
     picked: Vec<u32>,
@@ -158,7 +178,13 @@ impl RofLoxBoxApp {
 
     /// Adds files to a playlist; files not in the collection yet are read
     /// in first and added when that is done.
-    pub(super) fn add_files_to_playlist(&mut self, paths: Vec<PathBuf>, playlist: u32) {
+    /// `at`: in front of that entry (`None`: at the end).
+    pub(super) fn add_files_to_playlist(
+        &mut self,
+        paths: Vec<PathBuf>,
+        playlist: u32,
+        at: Option<usize>,
+    ) {
         let (known, new): (Vec<PathBuf>, Vec<PathBuf>) =
             paths.into_iter().partition(|p| self.collection.tracks.iter().any(|t| &t.path == p));
         let ids: Vec<u32> = known
@@ -166,10 +192,12 @@ impl RofLoxBoxApp {
             .filter_map(|p| self.collection.tracks.iter().find(|t| &t.path == p).map(|t| t.id))
             .collect();
         if !ids.is_empty() {
-            self.add_many(&ids, playlist);
+            self.add_many_at(&ids, playlist, at);
         }
         if !new.is_empty() {
-            self.collection_view.pending_adds.push((playlist, new.clone()));
+            // After the known ones, wherever those went.
+            let at = at.map(|a| a + ids.len());
+            self.collection_view.pending_adds.push((playlist, new.clone(), at));
             self.add_music(new);
         }
     }
@@ -192,6 +220,72 @@ impl RofLoxBoxApp {
         self.analyze(ids, false);
     }
 
+    /// Tracks new to the collection get their BPM, beat grid and key
+    /// analysed (those that lack them), after an analysis running finishes.
+    /// Call every frame.
+    fn analyze_added(&mut self) {
+        let added = std::mem::take(&mut self.collection.newly_added);
+        let view = &mut self.collection_view;
+        for id in added {
+            let lacking = self.collection.track(id).is_some_and(|t| {
+                (t.tempo.is_empty() || t.key.is_none()) && t.path.is_file()
+            });
+            if lacking && !view.analysis_waiting.contains(&id) {
+                view.analysis_waiting.push(id);
+            }
+        }
+        if view.analysis.is_none() && !view.analysis_waiting.is_empty() {
+            let ids = std::mem::take(&mut view.analysis_waiting);
+            self.analyze(ids, false);
+        }
+        // Once a session: tracks with a grid but no sections (or ones found
+        // by an older analysis) get theirs, quietly, when nothing else runs.
+        let view = &mut self.collection_view;
+        if !view.sections_looked_for && view.xml.is_none() {
+            view.sections_looked_for = true;
+            view.sections_waiting = self
+                .collection
+                .tracks
+                .iter()
+                .filter(|t| !t.tempo.is_empty() && t.path.is_file())
+                .filter(|t| t.analysed_version != crate::sections::ANALYSIS_VERSION)
+                .map(|t| t.id)
+                .collect();
+        }
+        let view = &mut self.collection_view;
+        if view.analysis.is_none() && !view.sections_waiting.is_empty() {
+            // A few at a time: other analyses needn't wait for all of them.
+            let take = view.sections_waiting.len().min(SECTIONS_BATCH);
+            let ids: Vec<u32> = view.sections_waiting.drain(..take).collect();
+            let jobs = self.analysis_jobs(&ids, false, false);
+            if !jobs.is_empty() {
+                self.collection_view.analysis =
+                    Some((crate::analyze::Analysis::start(jobs, false), 0, 0));
+            }
+        }
+    }
+
+    /// The analysis jobs for tracks `ids` whose files are there: with their
+    /// grid (none when it is to be replaced); `detect`: BPM, grid and key
+    /// too.
+    fn analysis_jobs(
+        &self,
+        ids: &[u32],
+        detect: bool,
+        overwrite: bool,
+    ) -> Vec<crate::analyze::Job> {
+        ids.iter()
+            .filter_map(|&id| self.collection.track(id))
+            .filter(|t| t.path.is_file())
+            .map(|t| crate::analyze::Job {
+                id: t.id,
+                path: t.path.clone(),
+                beats: if overwrite { Vec::new() } else { t.beats(t.duration.max(1.0) + 1.0) },
+                detect,
+            })
+            .collect()
+    }
+
     /// Analyzes tracks (BPM, beat grid, key) in the background; `overwrite`
     /// replaces what they have instead of only filling in what is missing.
     fn analyze(&mut self, ids: Vec<u32>, overwrite: bool) {
@@ -199,12 +293,7 @@ impl RofLoxBoxApp {
             self.status = Some("An analysis is already running".into());
             return;
         }
-        let tracks: Vec<(u32, PathBuf)> = ids
-            .into_iter()
-            .filter_map(|id| self.collection.track(id))
-            .filter(|t| t.path.is_file())
-            .map(|t| (t.id, t.path.clone()))
-            .collect();
+        let tracks = self.analysis_jobs(&ids, true, overwrite);
         if tracks.is_empty() {
             self.status = Some("Nothing to analyze (or the files are missing)".into());
             return;
@@ -247,6 +336,19 @@ impl RofLoxBoxApp {
             if let Some(k) = &r.key {
                 found_parts.push(k.camelot());
             }
+            // Sections found: stored (they go into rekordbox's analysis
+            // files too).
+            if let Some(sections) = &r.sections {
+                let marks = crate::sections::to_marks(sections);
+                self.collection.update_track(r.id, |t| {
+                    t.analysed_sections = marks;
+                    t.analysed_version = crate::sections::ANALYSIS_VERSION;
+                });
+            }
+            // Only sections asked for: nothing to tell.
+            if !r.detect {
+                continue;
+            }
             let mut changed = false;
             self.collection.update_track(r.id, |t| {
                 if let Some(g) = r.grid
@@ -280,10 +382,15 @@ impl RofLoxBoxApp {
                 if let Some(loaded) =
                     deck.track.as_mut().filter(|t| t.from_collection && t.id == r.id)
                 {
+                    let had_grid = !loaded.beats.is_empty();
                     loaded.beats = stored.beats(loaded.duration);
                     loaded.bpm = stored.bpm.unwrap_or(loaded.bpm);
                     loaded.key = stored.key.clone();
                     deck.remember_grid();
+                    // A grid at last: the sections too.
+                    if !had_grid {
+                        deck.analyse_sections();
+                    }
                 }
             }
         }
@@ -294,7 +401,9 @@ impl RofLoxBoxApp {
         let Some((analysis, found, failed)) = self.collection_view.analysis.as_mut() else {
             return;
         };
-        if finished {
+        if finished && !analysis.detect {
+            self.collection_view.analysis = None;
+        } else if finished {
             let (done, total) =
                 (analysis.done.load(std::sync::atomic::Ordering::Relaxed), analysis.total);
             let unread = if *failed > 0 {
@@ -321,6 +430,14 @@ impl RofLoxBoxApp {
     /// At start: rekordbox's library is read again, unless RofLoxBox has
     /// changes it doesn't have yet (they go in first).
     pub(super) fn rekordbox_at_start(&mut self) {
+        // No library where rekordbox keeps it (and none chosen elsewhere):
+        // one is made there, and the collection goes into it.
+        if self.config.prefs.rekordbox_db.is_none()
+            && let Some(path) = crate::rekordbox_db::default_path().filter(|p| !p.exists())
+        {
+            self.make_library(path);
+            return;
+        }
         if self.collection.rekordbox_unsaved && self.config.prefs.rekordbox_write {
             self.collection_view.rekordbox_due = Some(std::time::Instant::now());
             self.status = Some(
@@ -353,6 +470,8 @@ impl RofLoxBoxApp {
             let _ = tx.send(read);
         });
         self.collection_view.xml = Some(rx);
+        self.collection_view.xml_is_library = true;
+        self.collection_view.xml_keeps_changes = false;
         self.collection_view.rekordbox_key = Some(key_rx);
         self.status = Some("Reading the rekordbox library…".into());
     }
@@ -553,7 +672,9 @@ impl RofLoxBoxApp {
     /// What of the collection rekordbox's library gets, ready to save;
     /// `None` until the library was read.
     fn rekordbox_snapshot(&self) -> Option<crate::rekordbox_save::Snapshot> {
-        crate::rekordbox_save::Snapshot::of(&self.collection)
+        let mut snapshot = crate::rekordbox_save::Snapshot::of(&self.collection)?;
+        snapshot.own_phrases = !self.config.prefs.file_sections;
+        Some(snapshot)
     }
 
     /// A fingerprint of what saving into rekordbox writes, to tell cheaply
@@ -564,6 +685,11 @@ impl RofLoxBoxApp {
         for t in &self.collection.tracks {
             (&t.path, &t.title, &t.artist, &t.album, &t.genre, &t.label, &t.comment).hash(&mut h);
             (t.rating, t.color, &t.key, t.year, t.track_number).hash(&mut h);
+            // Sections (set by hand, or analysed) go into rekordbox's analysis
+            // files.
+            for mark in t.sections.iter().chain(&t.analysed_sections) {
+                (mark.start.to_bits(), &mark.kind).hash(&mut h);
+            }
             for cue in &t.cues {
                 let kind = match cue.kind {
                     CueKind::Hot(slot) => slot,
@@ -595,6 +721,101 @@ impl RofLoxBoxApp {
             self.collection_view.rekordbox_due =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
         }
+    }
+
+    /// Makes a new library at `path` in the background (fetching the key
+    /// when there is none yet); [`Self::poll_library_made`] then puts the
+    /// collection into it.
+    fn make_library(&mut self, path: PathBuf) {
+        let saved = self.config.prefs.rekordbox_key.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let made = (|| {
+                let key = if saved.trim().is_empty() {
+                    crate::rekordbox_db::fetch_key()?
+                } else {
+                    saved
+                };
+                let count = crate::rekordbox_db::create(&path, &key)?;
+                Ok((key, count))
+            })();
+            let _ = tx.send(made);
+        });
+        self.collection_view.library_made = Some(rx);
+        self.status = Some("Making a new library…".into());
+    }
+
+    /// A library made: the collection (its playlists moved into the
+    /// `rekordbox` folder) goes into it, and saving into it is switched on,
+    /// as it is RofLoxBox's library now.
+    fn poll_library_made(&mut self) {
+        let made = self.collection_view.library_made.as_ref().and_then(|rx| rx.try_recv().ok());
+        let Some(made) = made else { return };
+        self.collection_view.library_made = None;
+        let (key, count) = match made {
+            Ok(made) => made,
+            Err(err) => {
+                self.collection_view.error = Some(format!("Making a new library: {err:#}"));
+                return;
+            }
+        };
+        let prefs = &mut self.config.prefs;
+        prefs.rekordbox_key = key;
+        prefs.rekordbox_write = true;
+        prefs.rekordbox_autosave = true;
+        prefs.rekordbox_at_start = true;
+        self.config.save();
+        self.collection.adopt_into_rekordbox_folder();
+        self.collection.rekordbox_count = Some(count);
+        let Some(path) = crate::rekordbox_db::default_path() else { return };
+        let mut snapshot =
+            crate::rekordbox_save::Snapshot::for_new_library(&self.collection, count);
+        snapshot.own_phrases = !self.config.prefs.file_sections;
+        self.start_save(path, snapshot, false, false);
+        self.status = Some(format!(
+            "Made a new library; putting the collection's {} tracks into it…",
+            self.collection.tracks.len()
+        ));
+    }
+
+    /// Follows rekordbox's library while RofLoxBox runs: every few seconds
+    /// its change count is read (in the background), and when rekordbox
+    /// changed it, it is read again, the collection becoming exactly it.
+    /// Not while RofLoxBox has changes it doesn't have yet (they are saved
+    /// first), nor while reading or saving.
+    fn watch_rekordbox(&mut self, ctx: &egui::Context) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+        let looked = self.collection_view.rekordbox_look.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(count) = looked {
+            self.collection_view.rekordbox_look = None;
+            let busy = self.collection_view.xml.is_some()
+                || self.collection_view.rekordbox_save.is_some()
+                || self.collection_view.rekordbox_due.is_some()
+                || self.collection.rekordbox_unsaved;
+            if let Ok(count) = count
+                && Some(count) != self.collection.rekordbox_count
+                && !busy
+            {
+                self.import_rekordbox_db(false);
+            }
+        }
+        let prefs = &self.config.prefs;
+        if !prefs.rekordbox_at_start || self.collection.rekordbox_count.is_none() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let due = self.collection_view.rekordbox_looked.is_none_or(|at| now >= at + EVERY);
+        if due && self.collection_view.rekordbox_look.is_none() {
+            let Some(path) = self.rekordbox_db().filter(|p| p.is_file()) else { return };
+            let key = prefs.rekordbox_key.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::rekordbox_db::current_count(&path, &key));
+            });
+            self.collection_view.rekordbox_look = Some(rx);
+            self.collection_view.rekordbox_looked = Some(now);
+        }
+        ctx.request_repaint_after(EVERY);
     }
 
     /// Starts saving into rekordbox when it is due (in the background).
@@ -765,12 +986,24 @@ impl RofLoxBoxApp {
     /// analysis files an older RofLoxBox wrote wrong
     /// ([`crate::rekordbox_save::repair_analysis`]).
     fn save_to_rekordbox(&mut self, path: PathBuf, auto: bool, repair: bool) {
-        let print = self.rekordbox_fingerprint();
         let Some(snapshot) = self.rekordbox_snapshot() else {
+            let print = self.rekordbox_fingerprint();
             let never_read = anyhow::anyhow!("read rekordbox's library into RofLoxBox first");
             self.rekordbox_saved(Err(never_read), print, auto);
             return;
         };
+        self.start_save(path, snapshot, auto, repair);
+    }
+
+    /// Saves `snapshot` into the library at `path` in the background.
+    fn start_save(
+        &mut self,
+        path: PathBuf,
+        snapshot: crate::rekordbox_save::Snapshot,
+        auto: bool,
+        repair: bool,
+    ) {
+        let print = self.rekordbox_fingerprint();
         let key = self.config.prefs.rekordbox_key.clone();
         let wait_closed = self.config.prefs.rekordbox_wait_closed;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -795,7 +1028,12 @@ impl RofLoxBoxApp {
         match result {
             Ok(saved) => {
                 if !saved.is_empty() {
-                    self.collection.saved_to_rekordbox(&saved.ids, saved.count);
+                    self.collection.saved_to_rekordbox(
+                        &saved.ids,
+                        saved.count,
+                        &saved.removed,
+                        &saved.added_files,
+                    );
                     self.collection.moved_in_rekordbox(&saved.moved);
                 }
                 view.rekordbox_print = Some(print);
@@ -826,6 +1064,16 @@ impl RofLoxBoxApp {
                 } else if !auto {
                     self.status = Some("rekordbox already has these changes".into());
                 }
+            }
+            Err(err) if err.is::<crate::rekordbox_save::LibraryChanged>() => {
+                // Read again, both sides' changes kept, then saved.
+                self.status = Some(
+                    "rekordbox changed its library meanwhile: reading it again, keeping \
+                     RofLoxBox's changes, then saving them"
+                        .into(),
+                );
+                self.import_rekordbox_db(false);
+                self.collection_view.xml_keeps_changes = true;
             }
             Err(err) if auto && err.is::<crate::rekordbox_save::RekordboxRunning>() => {
                 // Tried again until rekordbox is closed.
@@ -868,11 +1116,15 @@ impl RofLoxBoxApp {
             let _ = tx.send(rofloxbox_library::XmlLibrary::open(&path));
         });
         self.collection_view.xml = Some(rx);
+        self.collection_view.xml_is_library = false;
     }
 
     /// Merges a finished scan or import and saves. Call every frame.
     pub(super) fn poll_collection(&mut self, ctx: &egui::Context) {
         self.poll_analysis(ctx);
+        self.analyze_added();
+        self.poll_library_made();
+        self.watch_rekordbox(ctx);
         self.poll_conversion(ctx);
         let finished = self
             .collection_view
@@ -903,7 +1155,12 @@ impl RofLoxBoxApp {
             self.collection_view.xml = None;
             match result {
                 Ok(library) => {
-                    let s = self.collection.import_rekordbox(library);
+                    let keeps = std::mem::take(&mut self.collection_view.xml_keeps_changes);
+                    let s = match (self.collection_view.xml_is_library, keeps) {
+                        (true, true) => self.collection.merge_rekordbox(library),
+                        (true, false) => self.collection.mirror_rekordbox(library),
+                        (false, _) => self.collection.import_rekordbox(library),
+                    };
                     // Read from rekordbox's own library: what saving into
                     // it compares with.
                     self.collection.rekordbox_count = self.collection_view.rekordbox_count.take();
@@ -912,14 +1169,27 @@ impl RofLoxBoxApp {
                         self.collection.set_rekordbox_unsaved(false);
                         self.collection_view.rekordbox_paused = false;
                         self.collection_view.rekordbox_print = None;
+                        if keeps {
+                            // RofLoxBox's changes kept: into rekordbox with them.
+                            self.collection.set_rekordbox_unsaved(true);
+                            self.collection_view.rekordbox_due = Some(std::time::Instant::now());
+                        }
                     }
                     let missing = if s.missing > 0 {
                         format!(", {} file(s) not found on this computer", s.missing)
                     } else {
                         String::new()
                     };
+                    let removed = if s.removed + s.removed_playlists > 0 {
+                        format!(
+                            ", {} track(s) and {} playlist folder(s) removed (not in rekordbox)",
+                            s.removed, s.removed_playlists
+                        )
+                    } else {
+                        String::new()
+                    };
                     self.status = Some(format!(
-                        "rekordbox import: {} added, {} updated, {} playlists{missing}",
+                        "rekordbox import: {} added, {} updated, {} playlists{missing}{removed}",
                         s.added, s.updated, s.playlists
                     ));
                 }
@@ -957,14 +1227,14 @@ impl RofLoxBoxApp {
                         Some(format!("Collection: {added} track(s) added, {updated} updated"));
                     view.scan = None;
                     // Dropped files now in the collection go into their playlist.
-                    for (playlist, paths) in std::mem::take(&mut view.pending_adds) {
+                    for (playlist, paths, at) in std::mem::take(&mut view.pending_adds) {
                         let ids: Vec<u32> = paths
                             .iter()
                             .filter_map(|p| {
                                 self.collection.tracks.iter().find(|t| &t.path == p).map(|t| t.id)
                             })
                             .collect();
-                        self.add_many(&ids, playlist);
+                        self.add_many_at(&ids, playlist, at);
                     }
                 }
                 None => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -2170,6 +2440,11 @@ impl RofLoxBoxApp {
             self.collection.tracks.iter().filter(|t| t.derived.is_some()).map(|t| t.id).collect();
         // In playlist order (by #, or not sorted), entries dragged in the
         // list move there.
+        // Tracks or files dragged in from elsewhere (not this list's own
+        // entries): the list takes them where they are dropped.
+        let foreign = in_playlist.is_some()
+            && self.collection_view.dragged_entries.is_none()
+            && egui::DragAndDrop::has_payload_of_type::<TrackDrag>(ui.ctx());
         let reorder = match self.config.sort {
             None => Some(false),
             Some(Sort { column: TrackColumn::Number, descending }) => Some(descending),
@@ -2177,7 +2452,8 @@ impl RofLoxBoxApp {
         }
         .filter(|_| {
             in_playlist.is_some()
-                && self.collection_view.dragged_entries.as_ref().map(|d| d.0) == in_playlist
+                && (foreign
+                    || self.collection_view.dragged_entries.as_ref().map(|d| d.0) == in_playlist)
         });
         let options = TableOptions {
             selected: self.selected,
@@ -2191,7 +2467,7 @@ impl RofLoxBoxApp {
             compatible_with: self.compatible_key(),
         };
         let mut actions: Vec<TrackAction> = Vec::new();
-        let output = egui::Frame::new()
+        let shown = egui::Frame::new()
             .stroke(stroke)
             .show(ui, |ui| {
                 track_table(
@@ -2352,8 +2628,22 @@ impl RofLoxBoxApp {
                         }
                     },
                 )
-            })
-            .inner;
+            });
+        let output = shown.inner;
+        // Dropped from elsewhere on the list but not on a row (below them,
+        // or the list sorted by another column): at the end.
+        if foreign
+            && output.dropped.is_none()
+            && let Some(playlist) = in_playlist
+        {
+            let (released, at) = ui.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+            if released
+                && at.is_some_and(|p| shown.response.rect.contains(p))
+                && let Some(drag) = egui::DragAndDrop::take_payload::<TrackDrag>(ui.ctx())
+            {
+                self.drop_on_playlist_at(&drag, playlist, None);
+            }
+        }
         if output.layout_changed {
             self.config.save();
         }
@@ -2362,6 +2652,13 @@ impl RofLoxBoxApp {
         }
         if let Some((id, position)) = output.drag_started {
             self.start_track_drag(ui.ctx(), id, position);
+        }
+        // Tracks or files from elsewhere dropped into the list: put in there.
+        if let (Some(before), Some(playlist), Some(drag)) =
+            (output.moved_before, in_playlist, &output.dropped)
+            && self.collection_view.dragged_entries.is_none()
+        {
+            self.drop_on_playlist_at(drag, playlist, Some(before));
         }
         if let (Some(before), Some(playlist)) = (output.moved_before, in_playlist)
             && let Some((_, entries)) = self.collection_view.dragged_entries.take()
@@ -2587,6 +2884,9 @@ fn playlist_drag_hint(ctx: &egui::Context) {
 }
 
 /// A spacer's title (and its file's name).
+/// Tracks per batch of the quiet section analysis.
+const SECTIONS_BATCH: usize = 8;
+
 const SPACER: &str = "---";
 const SPACER_RATE: u32 = 44_100;
 const SPACER_HINT: &str = "A second of silence called \"---\", before this track, to mark a \

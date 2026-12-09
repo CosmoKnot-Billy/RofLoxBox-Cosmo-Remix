@@ -7,7 +7,7 @@ use rofloxbox_analysis::structure::{
     Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
 };
 use rofloxbox_audio::TrackAudio;
-use rofloxbox_formats::anlz::{BeatGrid, Mood, SongStructure};
+use rofloxbox_formats::anlz::{BeatGrid, Mood, Phrase, SongStructure};
 
 /// What a section is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,20 @@ impl SectionKind {
             Self::Verse(n) => format!("Verse {n}"),
             Self::Chorus => "Chorus".into(),
             Self::Bridge => "Bridge".into(),
+        }
+    }
+
+    /// A shorter name, for little room.
+    pub fn short_name(self) -> String {
+        match self {
+            Self::Intro => "In".into(),
+            Self::BuildUp => "Build".into(),
+            Self::Drop => "Drop".into(),
+            Self::Break => "Brk".into(),
+            Self::Outro => "Out".into(),
+            Self::Verse(n) => format!("V{n}"),
+            Self::Chorus => "Ch".into(),
+            Self::Bridge => "Br".into(),
         }
     }
 
@@ -72,6 +86,10 @@ pub struct Section {
     pub end: f64,
     pub kind: SectionKind,
 }
+
+/// The section analysis' version: stored sections found by an older one are
+/// worked out again.
+pub const ANALYSIS_VERSION: u32 = 1;
 
 /// The kinds a section can be set to by hand.
 pub const CHOICES: [SectionKind; 8] = [
@@ -259,6 +277,97 @@ pub fn from_file(
     out
 }
 
+/// The sections to write as phrases into an analysis file of `track`: the
+/// ones set by hand, else RofLoxBox's analysis' when `own` (sections from
+/// RofLoxBox for every track) or the file has none (`file_has`: it has).
+pub fn phrases_for(
+    track: &rofloxbox_library::Track,
+    own: bool,
+    file_has: bool,
+) -> Option<&[rofloxbox_library::SectionMark]> {
+    if !track.sections.is_empty() {
+        return Some(&track.sections);
+    }
+    (!track.analysed_sections.is_empty() && (own || !file_has))
+        .then_some(track.analysed_sections.as_slice())
+}
+
+/// The phrase section (`PSSI`) of an analysis file for sections set by
+/// hand (`marks`), one phrase per section, counting beats of `grid` (the
+/// beat grid in that file). Tracks with verses, choruses or bridges get the
+/// vocal-track kinds, others the build-up/drop ones. `existing` is the
+/// file's own: its lighting bank and how it was stored are kept.
+pub fn song_structure(
+    marks: &[rofloxbox_library::SectionMark],
+    grid: &BeatGrid,
+    existing: Option<&SongStructure>,
+) -> Option<SongStructure> {
+    let kinds: Vec<(f64, SectionKind)> =
+        marks.iter().filter_map(|m| Some((m.start, SectionKind::parse(&m.kind)?))).collect();
+    if kinds.is_empty() || grid.beats.is_empty() {
+        return None;
+    }
+    let vocal = kinds
+        .iter()
+        .any(|k| matches!(k.1, SectionKind::Verse(_) | SectionKind::Chorus | SectionKind::Bridge));
+    let mood = if vocal { Mood::Mid } else { Mood::High };
+    let beat_at = |t: f64| {
+        let ms = (t * 1000.0).max(0.0) as u32;
+        let i = grid
+            .beats
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, b)| b.time_ms.abs_diff(ms))
+            .map_or(0, |(i, _)| i);
+        u16::try_from(i + 1).unwrap_or(u16::MAX)
+    };
+    let mut phrases: Vec<Phrase> = Vec::new();
+    for (i, &(start, kind)) in kinds.iter().enumerate() {
+        let beat = if i == 0 { 1 } else { beat_at(start) };
+        if phrases.last().is_some_and(|p| p.beat >= beat) {
+            continue;
+        }
+        phrases.push(Phrase {
+            index: u16::try_from(phrases.len() + 1).unwrap_or(u16::MAX),
+            beat,
+            kind: file_code(mood, kind),
+            k1: 0,
+            k2: 0,
+            k3: 0,
+            b: 0,
+            extra_beats: [0; 3],
+            fill: false,
+            fill_beat: 0,
+        });
+    }
+    Some(SongStructure {
+        mood,
+        end_beat: u16::try_from(grid.beats.len()).unwrap_or(u16::MAX),
+        bank: existing.map_or(0, |e| e.bank),
+        phrases,
+        unknown: existing.map_or(0, |e| e.unknown),
+        masked: existing.is_none_or(|e| e.masked),
+        masked_whole: existing.is_some_and(|e| e.masked_whole),
+    })
+}
+
+/// A section's phrase kind in an analysis file of `mood`.
+fn file_code(mood: Mood, kind: SectionKind) -> u16 {
+    use SectionKind::{Break, Bridge, BuildUp, Chorus, Drop, Intro, Outro, Verse};
+    match (mood, kind) {
+        (_, Intro) => 1,
+        (Mood::High, BuildUp | Verse(_)) => 2,
+        (Mood::High, Break | Bridge) => 3,
+        (Mood::High, Drop | Chorus) => 5,
+        (Mood::High, Outro) => 6,
+        (_, Verse(n)) => u16::from(n).clamp(1, 6) + 1,
+        (_, BuildUp) => 2,
+        (_, Break | Bridge) => 8,
+        (_, Drop | Chorus) => 9,
+        (_, Outro) => 10,
+    }
+}
+
 /// A file's phrase kind as a section.
 fn file_kind(mood: Mood, kind: u16) -> SectionKind {
     match (mood, kind) {
@@ -352,6 +461,13 @@ pub fn merge_runs(phrases: &[Section]) -> (Vec<Section>, Vec<f64>) {
     (sections, ticks)
 }
 
+/// Where playback jumps at `position` for what is queued next (starting
+/// at `next`): from the end of the section playing to there.
+pub fn queued_jump(sections: &[Section], next: f64, position: f64) -> Option<(f64, f64)> {
+    let playing = sections.iter().find(|s| position >= s.start && position < s.end)?;
+    Some((playing.end, next))
+}
+
 /// The section playing at `seconds`, and how far into it: (index, bar
 /// within it from 1, its length in bars), counted on `beats`.
 pub fn at(
@@ -425,6 +541,31 @@ mod tests {
     }
 
     #[test]
+    fn hand_set_sections_come_first_then_the_analysis_as_set() {
+        let mark = |kind: &str| rofloxbox_library::SectionMark { start: 0.0, kind: kind.into() };
+        let mut track = rofloxbox_library::XmlTrack::default().to_track(1);
+        assert!(phrases_for(&track, true, false).is_none(), "nothing to write");
+        track.analysed_sections = vec![mark("Drop")];
+        assert!(phrases_for(&track, true, true).is_some(), "ours, over the file's");
+        assert!(phrases_for(&track, false, true).is_none(), "the file's kept");
+        assert!(phrases_for(&track, false, false).is_some(), "ours where the file has none");
+        track.sections = vec![mark("Intro")];
+        assert_eq!(phrases_for(&track, false, true).unwrap()[0].kind, "Intro", "by hand: always");
+    }
+
+    #[test]
+    fn a_queued_section_follows_the_one_playing() {
+        let section = |start: f64, end: f64| Section { start, end, kind: SectionKind::Drop };
+        let sections = [section(0.0, 10.0), section(10.0, 20.0), section(20.0, 30.0)];
+        // Playing the first, the third next: at 10 s, on to 20 s.
+        assert_eq!(queued_jump(&sections, 20.0, 4.0), Some((10.0, 20.0)));
+        // Then playing the third, a hot cue at 3.5 s next: at 30 s, back there.
+        assert_eq!(queued_jump(&sections, 3.5, 25.0), Some((30.0, 3.5)));
+        // Past the last section: nowhere to jump from.
+        assert_eq!(queued_jump(&sections, 0.0, 31.0), None);
+    }
+
+    #[test]
     fn phrases_of_one_kind_make_one_section() {
         let phrase = |start: f64, end: f64, kind| Section { start, end, kind };
         use SectionKind::{BuildUp, Drop, Intro};
@@ -440,6 +581,38 @@ mod tests {
             [phrase(0.0, 10.0, Intro), phrase(10.0, 20.0, BuildUp), phrase(20.0, 50.0, Drop)]
         );
         assert_eq!(ticks, [30.0, 40.0]);
+    }
+
+    /// Sections set by hand go into an analysis file as phrases, on the
+    /// file's grid, and come back out as the same sections.
+    #[test]
+    fn sections_set_by_hand_become_file_phrases() {
+        let grid = BeatGrid {
+            beats: (0..200)
+                .map(|i| Beat {
+                    bar_position: (i % 4 + 1) as u16,
+                    tempo: 12000,
+                    time_ms: 100 + i * 500,
+                })
+                .collect(),
+        };
+        let mark =
+            |start: f64, kind: &str| rofloxbox_library::SectionMark { start, kind: kind.into() };
+        let marks =
+            [mark(0.0, "Intro"), mark(16.1, "Build-up"), mark(32.1, "Drop"), mark(64.1, "Outro")];
+        let structure = song_structure(&marks, &grid, None).unwrap();
+        assert_eq!(structure.mood, Mood::High);
+        let beats: Vec<(u16, u16)> = structure.phrases.iter().map(|p| (p.beat, p.kind)).collect();
+        assert_eq!(beats, [(1, 1), (33, 2), (65, 5), (129, 6)]);
+        assert!(structure.masked && !structure.masked_whole);
+        let back = from_file(&structure, &grid, &[], 100.0);
+        let kinds: Vec<SectionKind> = back.iter().map(|s| s.kind).collect();
+        use SectionKind::{BuildUp, Drop, Intro, Outro};
+        assert_eq!(kinds, [Intro, BuildUp, Drop, Outro]);
+        // A vocal track's kinds.
+        let vocal =
+            song_structure(&[mark(0.0, "Intro"), mark(16.1, "Verse 2")], &grid, None).unwrap();
+        assert_eq!((vocal.mood, vocal.phrases[1].kind), (Mood::Mid, 3));
     }
 
     #[test]

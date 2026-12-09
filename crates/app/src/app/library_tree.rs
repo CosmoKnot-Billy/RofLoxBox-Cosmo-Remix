@@ -249,6 +249,7 @@ impl RofLoxBoxApp {
             tracks,
             key_notation: self.config.prefs.key_notation,
             analysis: self.config.prefs.analysis,
+            own_phrases: !self.config.prefs.file_sections,
         };
         let name = node.name.clone();
         self.status = Some(format!("Exporting {name} to {}…", volume_name(&root)));
@@ -1008,6 +1009,7 @@ mod tests {
             tracks,
             key_notation: crate::deck::KeyNotation::Alphanumeric,
             analysis: crate::deck::AnalysisMethod::Rekordbox,
+            own_phrases: true,
         })
         .unwrap();
         let pdb = stick.join("PIONEER/rekordbox/export.pdb");

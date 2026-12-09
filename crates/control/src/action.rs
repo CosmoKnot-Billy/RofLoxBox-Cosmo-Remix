@@ -166,6 +166,9 @@ pub enum DeckAction {
     Quantize,
     Vinyl,
     Slip,
+    /// Queue mode: SHIFT + a hot cue queues it (to play when the section
+    /// playing ends) instead of deleting it.
+    QueueMode,
     JogTouch,
     /// Jog wheel side: bends the tempo.
     JogTurn,
@@ -337,6 +340,7 @@ impl DeckAction {
             Quantize,
             Vinyl,
             Slip,
+            QueueMode,
             JogTouch,
             JogTurn,
             JogScratch,
@@ -409,6 +413,7 @@ impl DeckAction {
             Quantize => "quantize".into(),
             Vinyl => "vinyl".into(),
             Slip => "slip".into(),
+            QueueMode => "queue_mode".into(),
             JogTouch => "jog_touch".into(),
             JogTurn => "jog_turn".into(),
             JogScratch => "jog_scratch".into(),
@@ -592,6 +597,7 @@ impl Action {
                     D::Quantize => F::Quantize,
                     D::Vinyl => F::Vinyl,
                     D::Slip => F::Slip,
+                    D::QueueMode => F::QueueMode,
                     D::ReloopExit
                     | D::ActiveLoop
                     | D::AutoLoop
@@ -702,6 +708,7 @@ pub enum DeckFeedback {
     Quantize,
     Vinyl,
     Slip,
+    QueueMode,
     KeyLock,
     LoopActive,
     HeadphoneCue,
@@ -813,6 +820,7 @@ impl DeckFeedback {
             Quantize,
             Vinyl,
             Slip,
+            QueueMode,
             KeyLock,
             LoopActive,
             HeadphoneCue,
@@ -851,6 +859,7 @@ impl DeckFeedback {
             Quantize => "quantize".into(),
             Vinyl => "vinyl".into(),
             Slip => "slip".into(),
+            QueueMode => "queue_mode".into(),
             KeyLock => "key_lock".into(),
             LoopActive => "loop_active".into(),
             HeadphoneCue => "headphone_cue".into(),
