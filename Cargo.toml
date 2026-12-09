@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The code graph's output, not a crate.
+exclude = ["crates/graphify-out"]
 
 [workspace.package]
 edition = "2024"
