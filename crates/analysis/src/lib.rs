@@ -8,4 +8,5 @@ pub mod beats;
 pub mod key;
 pub mod preview;
 mod spectrum;
+pub mod structure;
 pub mod waveform;

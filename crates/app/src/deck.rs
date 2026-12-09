@@ -206,6 +206,14 @@ pub struct LoadedTrack {
     pub analysis_path: Option<PathBuf>,
     /// Track gain in dB (Auto Gain), from the collection or the loudness.
     pub gain_db: f32,
+    /// Its phrases with their roles (intro, build-up, drop, …).
+    pub sections: Vec<crate::sections::Section>,
+    /// Whether `sections` were set by hand.
+    pub sections_edited: bool,
+    /// Where the analysis' phrases start inside its sections.
+    pub phrase_ticks: Vec<f64>,
+    /// The sections from the analysis, to go back to.
+    pub analysed_sections: Vec<crate::sections::Section>,
 }
 
 impl LoadedTrack {
@@ -484,6 +492,8 @@ pub struct Deck {
     pub edited: bool,
     /// The beat grid itself changed (saved as one tempo marker).
     pub grid_edited: bool,
+    /// The sections were changed by hand (to save).
+    pub sections_changed: bool,
     /// The beat-grid edit controls are open.
     pub grid_edit: bool,
     /// The memory list shows in the pads' place.
@@ -571,6 +581,7 @@ impl Deck {
             isolator: [0.5; 3],
             edited: false,
             grid_edited: false,
+            sections_changed: false,
             grid_edit: false,
             memory_list: false,
             prefs: DeckPrefs::default(),
@@ -650,6 +661,7 @@ impl Deck {
             auto_cue_db: self.prefs.auto_cue_db,
             waveform_detail: self.prefs.waveform_detail,
             analysis: self.prefs.analysis,
+            file_sections: self.prefs.file_sections,
         };
         self.start_request(request, ctx);
     }
@@ -671,6 +683,7 @@ impl Deck {
             auto_cue_db: self.prefs.auto_cue_db,
             waveform_detail: self.prefs.waveform_detail,
             analysis: self.prefs.analysis,
+            file_sections: self.prefs.file_sections,
         };
         self.start_request(request, ctx);
     }
@@ -702,6 +715,7 @@ impl Deck {
             auto_cue_db: self.prefs.auto_cue_db,
             waveform_detail: self.prefs.waveform_detail,
             analysis: self.prefs.analysis,
+            file_sections: self.prefs.file_sections,
         };
         self.start_request(request, ctx);
     }
@@ -1135,6 +1149,32 @@ impl Deck {
                 self.edited = true;
             }
         }
+    }
+
+    /// Moves hot cue `slot` to `seconds`.
+    pub fn move_hot_cue(&mut self, slot: usize, seconds: f64) {
+        let Some(track) = self.track.as_mut() else { return };
+        if let Some(cue) = track.hot_cues.get_mut(slot).and_then(Option::as_mut)
+            && (cue.seconds - seconds).abs() > 1e-6
+        {
+            cue.seconds = seconds;
+            self.edited = true;
+        }
+    }
+
+    /// Moves the memory cue at `from` to `to`; returns where it is now.
+    pub fn move_memory_cue(&mut self, from: f64, to: f64) -> f64 {
+        let Some(track) = self.track.as_mut() else { return from };
+        let Some(i) = track.memory_cues.iter().position(|m| (m - from).abs() < 0.001) else {
+            return from;
+        };
+        if (from - to).abs() < 1e-6 {
+            return from;
+        }
+        track.memory_cues[i] = to;
+        track.memory_cues.sort_by(f64::total_cmp);
+        self.edited = true;
+        to
     }
 
     pub fn clear_hot_cue(&mut self, slot: usize) {
@@ -1824,6 +1864,29 @@ impl Deck {
 
     /// Changes the loaded track's gain (dragged on the deck); collection
     /// tracks keep it.
+    /// Changes the track's sections by hand with `edit` (given them and
+    /// the beat grid).
+    pub fn edit_sections(
+        &mut self,
+        edit: impl FnOnce(&mut Vec<crate::sections::Section>, &[(f64, u16)]),
+    ) {
+        let Some(track) = &mut self.track else { return };
+        let before = track.sections.clone();
+        edit(&mut track.sections, &track.beats);
+        if track.sections != before {
+            track.sections_edited = true;
+            self.sections_changed = true;
+        }
+    }
+
+    /// Back to the analysis' sections.
+    pub fn revert_sections(&mut self) {
+        let Some(track) = &mut self.track else { return };
+        track.sections = track.analysed_sections.clone();
+        track.sections_edited = false;
+        self.sections_changed = true;
+    }
+
     pub fn set_track_gain(&mut self, db: f32, engine: &mut Engine) {
         let Some(track) = &mut self.track else { return };
         track.gain_db = db.clamp(*TRACK_GAIN_DB.start(), *TRACK_GAIN_DB.end());
@@ -2066,6 +2129,8 @@ pub struct DeckPrefs {
     pub vinyl_start: f64,
     pub vinyl_brake: f64,
     pub analysis: AnalysisMethod,
+    /// Sections from a track's analysis files when it has them.
+    pub file_sections: bool,
     /// Detect a missing beat grid or key once a track is loaded.
     pub analyze_on_load: bool,
     /// Tracks play at their track gain.
@@ -2100,6 +2165,7 @@ impl Default for DeckPrefs {
             vinyl_start: 0.0,
             vinyl_brake: 0.0,
             analysis: AnalysisMethod::default(),
+            file_sections: false,
             analyze_on_load: true,
             auto_gain: true,
             waveform_detail: Default::default(),
@@ -2189,6 +2255,7 @@ pub fn auto_gain_db(audio: &TrackAudio) -> f32 {
 /// Grid and cues the collection already has (from a rekordbox import).
 struct Known {
     gain_db: Option<f32>,
+    sections: Vec<rofloxbox_library::SectionMark>,
     beats: Vec<(f64, u16)>,
     hot_cues: [Option<HotCue>; HOT_CUES],
     memory_cues: Vec<f64>,
@@ -2201,6 +2268,7 @@ impl Known {
     fn from_track(track: &rofloxbox_library::Track) -> Self {
         let mut known = Known {
             gain_db: track.gain_db,
+            sections: track.sections.clone(),
             beats: track.beats(track.duration.max(1.0) + 1.0),
             hot_cues: [None; HOT_CUES],
             memory_cues: Vec::new(),
@@ -2247,6 +2315,7 @@ struct LoadRequest {
     audio_path: PathBuf,
     analysis_path: Option<PathBuf>,
     analysis: AnalysisMethod,
+    file_sections: bool,
 }
 
 /// A track's waveform at `detail`: rekordbox's analysis (`ext`, `two_ex`)
@@ -2383,6 +2452,7 @@ impl LoadRequest {
             .filter(|(start, end)| end > start);
         let mut active_loop = active_loop;
         let stored_gain = self.known.as_ref().and_then(|k| k.gain_db);
+        let stored_sections = self.known.as_ref().map(|k| k.sections.clone()).unwrap_or_default();
         if let Some(known) = self.known {
             // Collection tracks: the collection's grid and cues (edited in
             // RofLoxBox) win over rekordbox's analysis, which then only gives
@@ -2407,6 +2477,25 @@ impl LoadRequest {
             }
         }
 
+        // Phrases: the analysis file's (on the grid stored with them) when
+        // they are wanted, otherwise worked out on the track's grid.
+        let structure =
+            ext.as_ref().and_then(AnlzFile::song_structure).filter(|_| self.file_sections);
+        let from_file = match (structure, dat.as_ref().and_then(AnlzFile::beat_grid)) {
+            (Some(structure), Some(grid)) => {
+                crate::sections::from_file(structure, grid, &beats, audio.duration_secs())
+            }
+            _ => Vec::new(),
+        };
+        let (analysed_sections, phrase_ticks) = if from_file.is_empty() {
+            crate::sections::analyse(&audio, &beats)
+        } else {
+            crate::sections::merge_runs(&from_file)
+        };
+        // Set by hand: those win.
+        let edited = crate::sections::from_marks(&stored_sections, audio.duration_secs());
+        let sections_edited = !edited.is_empty();
+        let sections = if sections_edited { edited } else { analysed_sections.clone() };
         let track = LoadedTrack {
             id: self.id,
             path: self.audio_path.clone(),
@@ -2427,6 +2516,10 @@ impl LoadRequest {
             loop_beats,
             analysis_path: self.analysis_path.clone(),
             gain_db: stored_gain.unwrap_or_else(|| auto_gain_db(&audio)),
+            sections,
+            sections_edited,
+            phrase_ticks,
+            analysed_sections,
         };
         let audio = Arc::new(audio);
         rofloxbox_audio::remember_track(&audio, &self.audio_path);
@@ -2538,6 +2631,10 @@ mod tests {
             loop_beats: Vec::new(),
             analysis_path: None,
             gain_db: 0.0,
+            sections: Vec::new(),
+            sections_edited: false,
+            phrase_ticks: Vec::new(),
+            analysed_sections: Vec::new(),
         }
     }
 

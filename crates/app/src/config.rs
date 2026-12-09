@@ -276,6 +276,9 @@ pub struct Preferences {
     pub key_bindings: std::collections::BTreeMap<String, String>,
     /// How tracks without rekordbox's analysis are analysed.
     pub analysis: crate::deck::AnalysisMethod,
+    /// Sections come from a track's analysis files when it has them, rather
+    /// than RofLoxBox's own analysis.
+    pub file_sections: bool,
     /// The scrolling waveforms' gradients and colours.
     pub waveform_look: crate::waveform_look::WaveformLook,
     /// A loaded track without a beat grid or key gets them detected.
@@ -402,6 +405,7 @@ impl Default for Preferences {
             keyboard_mixing: true,
             key_bindings: Default::default(),
             analysis: Default::default(),
+            file_sections: false,
             waveform_look: Default::default(),
             analyze_on_load: true,
             call_resizes_loop: false,

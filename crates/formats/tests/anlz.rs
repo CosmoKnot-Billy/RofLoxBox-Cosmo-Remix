@@ -303,6 +303,45 @@ fn masked_and_plain_song_structure_agree() {
 }
 
 #[test]
+fn newer_song_structure_masking_round_trips() {
+    const MASK: [u8; 19] = [
+        0xcb, 0xe1, 0xee, 0xfa, 0xe5, 0xee, 0xad, 0xee, 0xe9, 0xd2, 0xe9, 0xeb, 0xe1, 0xe9, 0xf3,
+        0xe8, 0xe9, 0xf4, 0xe1,
+    ];
+    let count = 2u16;
+    // High mood, end beat 129, unknown 0x0101; bytes 2–7 and 12–13 stay unmasked.
+    let mut body = vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 129, 1, 1, 0, 0];
+    for (index, beat, kind, fill_beat) in [(1u16, 1u16, 1u16, 0u16), (2, 65, 5, 93)] {
+        let mut entry = [0u8; 24];
+        entry[0..2].copy_from_slice(&index.to_be_bytes());
+        entry[2..4].copy_from_slice(&beat.to_be_bytes());
+        entry[4..6].copy_from_slice(&kind.to_be_bytes());
+        entry[22..24].copy_from_slice(&fill_beat.to_be_bytes()); // fill flag (21) off
+        body.extend(entry);
+    }
+    let unmasked = |at: usize| (2..8).contains(&at) || (12..14).contains(&at);
+    let masked_body: Vec<u8> = body
+        .iter()
+        .zip(MASK.iter().cycle())
+        .enumerate()
+        .map(|(at, (b, m))| if unmasked(at) { *b } else { b ^ m.wrapping_add(count as u8) })
+        .collect();
+    let mut header = 24u32.to_be_bytes().to_vec();
+    header.extend(count.to_be_bytes());
+    let bytes = file(&[section(b"PSSI", &header, &masked_body)]);
+
+    let parsed = AnlzFile::from_bytes(&bytes).unwrap();
+    let structure = parsed.song_structure().unwrap();
+    assert!(structure.masked && !structure.masked_whole);
+    assert_eq!((structure.mood, structure.end_beat, structure.bank), (Mood::High, 129, 0));
+    let last = structure.phrases[1];
+    assert_eq!((last.fill, last.fill_beat, last.fill_start()), (false, 93, None));
+    // Written back, the body (from 0x12 in the section) is the same bytes.
+    let written = parsed.sections[0].to_bytes();
+    assert_eq!(&written[0x12..], masked_body.as_slice());
+}
+
+#[test]
 fn unknown_sections_are_kept() {
     let parsed = AnlzFile::from_bytes(&file(&[section(b"PXYZ", &[1, 2], &[3, 4, 5])])).unwrap();
     let Section::Unknown { tag, bytes } = &parsed.sections[0] else { panic!("expected unknown") };

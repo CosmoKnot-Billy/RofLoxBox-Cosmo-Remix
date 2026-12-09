@@ -11,7 +11,7 @@ pub mod serato;
 
 pub use collection::{
     Collection, Cue, CueKind, Derived, EditedField, ImportSummary, Node, NodeKind, Place,
-    TempoMarker, Track, TrackEdit,
+    SectionMark, TempoMarker, Track, TrackEdit,
 };
 pub use rekordbox_xml::{XmlLibrary, XmlNode, XmlTrack, path_from_location};
 pub use scan::{

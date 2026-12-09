@@ -15,6 +15,7 @@ mod session;
 mod status_bar;
 mod transfer;
 mod stems_view;
+mod waveform_handles;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -69,6 +70,8 @@ const DECK_COLORS: [Color32; DECKS] = [
     Color32::from_rgb(230, 90, 200),
 ];
 const CUE_COLOR: Color32 = Color32::from_rgb(255, 170, 0);
+/// How much of the track (seconds) the scrolling waveforms can show.
+const ZOOM_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=60.0;
 const PLAY_COLOR: Color32 = Color32::from_rgb(40, 190, 90);
 const ACTIVE: Color32 = Color32::from_rgb(60, 120, 220);
 const WARN: Color32 = Color32::from_rgb(255, 120, 90);
@@ -224,6 +227,8 @@ pub struct RofLoxBoxApp {
     /// Hot cue pads held with the mouse, for gate mode.
     pad_held: [[Option<DeckAction>; HOT_CUES]; DECKS],
     seconds_visible: f64,
+    /// Sections and cues being moved by hand on a scrolling waveform.
+    waveform_handles: waveform_handles::WaveformHandles,
     status: Option<String>,
     screenshot: Option<Screenshot>,
     /// Test aid: the window asks to close at this time.
@@ -314,7 +319,8 @@ impl RofLoxBoxApp {
                 || std::env::var_os("ROFLOXBOX_SHOW_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_LIBRARY_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_VIEW_PREFS").is_some()
-                || std::env::var_os("ROFLOXBOX_SHOW_WAVEFORM_PREFS").is_some(),
+                || std::env::var_os("ROFLOXBOX_SHOW_WAVEFORM_PREFS").is_some()
+                || std::env::var_os("ROFLOXBOX_SHOW_ANALYSIS_PREFS").is_some(),
             prefs_tab: if std::env::var_os("ROFLOXBOX_SHOW_MIXER_PREFS").is_some() {
                 PrefsTab::Mixer
             } else if std::env::var_os("ROFLOXBOX_SHOW_KEYBOARD_PREFS").is_some() {
@@ -329,6 +335,8 @@ impl RofLoxBoxApp {
                 PrefsTab::View
             } else if std::env::var_os("ROFLOXBOX_SHOW_WAVEFORM_PREFS").is_some() {
                 PrefsTab::Waveforms
+            } else if std::env::var_os("ROFLOXBOX_SHOW_ANALYSIS_PREFS").is_some() {
+                PrefsTab::Analysis
             } else {
                 PrefsTab::default()
             },
@@ -381,6 +389,7 @@ impl RofLoxBoxApp {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .map(|s| Instant::now() + Duration::from_secs(s)),
+            waveform_handles: waveform_handles::WaveformHandles::default(),
             screenshot: std::env::var_os("ROFLOXBOX_SCREENSHOT").map(|p| {
                 let delay = std::env::var("ROFLOXBOX_SCREENSHOT_DELAY")
                     .ok()
@@ -751,6 +760,7 @@ impl RofLoxBoxApp {
                 vinyl_start: f64::from(p.vinyl_start),
                 vinyl_brake: f64::from(p.vinyl_brake),
                 analysis: p.analysis,
+                file_sections: p.file_sections,
                 analyze_on_load: p.analyze_on_load,
                 auto_gain: p.auto_gain,
                 waveform_detail: drawing.detail(),
@@ -1488,8 +1498,9 @@ impl RofLoxBoxApp {
                 };
             }
             (GlobalAction::Zoom, Value::Relative(steps)) => {
-                self.seconds_visible =
-                    (self.seconds_visible * 1.15f64.powi(-steps)).clamp(2.0, 30.0);
+                let (low, high) = (*ZOOM_SECONDS.start(), *ZOOM_SECONDS.end());
+                let factor = 1.15f64.powi(-steps);
+                self.seconds_visible = (self.seconds_visible * factor).clamp(low, high);
             }
             _ => {}
         }
@@ -2406,7 +2417,8 @@ impl RofLoxBoxApp {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             if scroll != 0.0 || pinch != 1.0 {
                 let factor = 1.15f64.powf(-f64::from(scroll) / 50.0) / f64::from(pinch);
-                self.seconds_visible = (self.seconds_visible * factor).clamp(2.0, 30.0);
+                let (low, high) = (*ZOOM_SECONDS.start(), *ZOOM_SECONDS.end());
+                self.seconds_visible = (self.seconds_visible * factor).clamp(low, high);
             }
         }
         let painter = ui.painter_at(rect);
@@ -2426,6 +2438,8 @@ impl RofLoxBoxApp {
                     grid_strength: self.config.grid_strength,
                     cue_size: self.config.cue_size,
                     slip: engine.slip_position_secs(index),
+                    sections: &track.sections,
+                    phrase_ticks: &track.phrase_ticks,
                 };
                 draw_detail(
                     &painter,
@@ -2472,6 +2486,8 @@ impl RofLoxBoxApp {
         if let Some(seconds) = jump {
             self.decks[index].seek(seconds, engine);
         }
+        let position = engine.display_position_secs(index);
+        self.waveform_handles(ui, rect, &response, index, vertical, position, visible);
         painter.text(
             rect.left_top() + vec2(6.0, 4.0),
             egui::Align2::LEFT_TOP,
@@ -2486,7 +2502,7 @@ impl RofLoxBoxApp {
         ui.horizontal(|ui| {
             ui.label("Zoom");
             ui.add(
-                Slider::new(&mut self.seconds_visible, 2.0..=30.0).logarithmic(true).suffix(" s"),
+                Slider::new(&mut self.seconds_visible, ZOOM_SECONDS).logarithmic(true).suffix(" s"),
             );
             ui.separator();
             let mut style = self.config.waveform_style;

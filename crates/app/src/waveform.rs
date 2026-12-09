@@ -347,6 +347,10 @@ pub struct Markers<'a> {
     /// Slip: where the track would be, running on while the record is
     /// scratched, held or looping.
     pub slip: Option<f64>,
+    /// The track's sections (intro, build-up, drop, …).
+    pub sections: &'a [crate::sections::Section],
+    /// Where phrases start inside the sections.
+    pub phrase_ticks: &'a [f64],
 }
 
 /// The slip needle: where playback returns to when slipping ends.
@@ -663,11 +667,11 @@ pub fn draw_detail(
         }
     }
 
+    draw_sections(painter, axes, markers, &along_of, position);
+
     // Cue markers stand out over a bright waveform: lines with a dark
     // edge, and big tabs and triangles at the edges.
-    let size = (breadth * 0.22).clamp(12.0, 22.0) * markers.cue_size.clamp(0.5, 3.0);
-    // Never taller than about half the waveform.
-    let size = size.min(breadth * 0.5).max(8.0);
+    let size = cue_marker_size(breadth, markers.cue_size);
     let line = markers.cue_size.clamp(1.0, 2.0);
     let visible = |a: f32| (-size * 1.5..=length + size).contains(&a);
     let inward = axes.inward();
@@ -707,6 +711,74 @@ pub fn draw_detail(
         }
     }
     axes.line(painter, center, 0.0, breadth, Stroke::new(2.0_f32, Color32::from_rgb(255, 60, 60)));
+}
+
+/// How big cue flags and pointers are on a scrolling waveform `breadth`
+/// across, at the cue size setting `cue_size`.
+pub fn cue_marker_size(breadth: f32, cue_size: f32) -> f32 {
+    let size = (breadth * 0.22).clamp(12.0, 22.0) * cue_size.clamp(0.5, 3.0);
+    // Never taller than about half the waveform.
+    size.min(breadth * 0.5).max(8.0)
+}
+
+/// Sections on the scrolling waveform: a coloured strip along the bottom
+/// edge with a gap between sections and a notch where a phrase starts
+/// inside one, a line in the section's colour and its name where each
+/// starts, and at the playhead the current section with the bars left to
+/// the next one ("Drop −12").
+fn draw_sections(
+    painter: &Painter,
+    axes: Axes,
+    markers: &Markers<'_>,
+    along_of: &impl Fn(f64) -> f32,
+    position: f64,
+) {
+    if markers.sections.is_empty() {
+        return;
+    }
+    let (length, breadth) = (axes.length(), axes.breadth());
+    let strip = (breadth * 0.05).clamp(4.0, 7.0);
+    let font = FontId::proportional((breadth * 0.09).clamp(10.0, 12.0));
+    for section in markers.sections {
+        let (from, to) = (along_of(section.start), along_of(section.end));
+        let color = section.kind.color();
+        if to < 0.0 || from > length {
+            continue;
+        }
+        let rect = Rect::from_two_pos(
+            axes.at(from.max(0.0) + 1.0, breadth - strip),
+            axes.at(to.min(length) - 1.0, breadth),
+        );
+        painter.rect_filled(rect, 1.0, color);
+        if from >= 0.0 {
+            let stroke = Stroke::new(2.0_f32, color.gamma_multiply(0.75));
+            axes.line(painter, from, 0.0, breadth - strip, stroke);
+            let at = axes.at(from + 3.0, breadth - strip - 2.0);
+            let galley = painter.layout_no_wrap(section.kind.name(), font.clone(), color);
+            let size = galley.size();
+            let back = Rect::from_min_size(at - vec2(1.0, size.y), size + vec2(2.0, 0.0));
+            painter.rect_filled(back, 2.0, Color32::from_black_alpha(150));
+            painter.galley(back.min + vec2(1.0, 0.0), galley, color);
+        }
+    }
+    for &t in markers.phrase_ticks {
+        let a = along_of(t);
+        if (0.0..=length).contains(&a) {
+            let notch = Stroke::new(2.0_f32, Color32::from_black_alpha(200));
+            axes.line(painter, a, breadth - strip - 3.0, breadth, notch);
+        }
+    }
+    let current = crate::sections::at(markers.sections, markers.beats, position);
+    if let Some((index, bar, bars)) = current {
+        let section = markers.sections[index];
+        let text = format!("{} \u{2212}{}", section.kind.name(), bars + 1 - bar);
+        let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+        let at = axes.at(length / 2.0 + 6.0, breadth - strip - 2.0);
+        let size = galley.size();
+        let back = Rect::from_min_size(at - vec2(2.0, size.y), size + vec2(4.0, 0.0));
+        painter.rect_filled(back, 2.0, section.kind.color().gamma_multiply(0.85));
+        painter.galley(back.min + vec2(2.0, 0.0), galley, Color32::BLACK);
+    }
 }
 
 /// The whole track with played part dimmed and cue markers.
@@ -754,6 +826,18 @@ pub fn draw_overview(
             [pos2(x, rect.bottom() - h), pos2(x, rect.bottom())],
             Stroke::new(1.0_f32, color),
         );
+    }
+    // Sections: a strip along the top.
+    let strip = (rect.height() * 0.1).clamp(3.0, 5.0);
+    for section in markers.sections {
+        let (from, to) = (x_of(section.start), x_of(section.end));
+        let span = Rect::from_x_y_ranges(
+            from..=(to - 1.0).max(from + 1.0),
+            rect.top()..=rect.top() + strip,
+        );
+        let color = section.kind.color();
+        let color = if section.end <= position { color.gamma_multiply(0.5) } else { color };
+        painter.rect_filled(span, 0.0, color);
     }
     let size = (rect.height() * 0.3).clamp(10.0, 14.0);
     for &t in markers.memory_cues {

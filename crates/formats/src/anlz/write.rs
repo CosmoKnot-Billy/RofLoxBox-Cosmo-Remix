@@ -2,7 +2,7 @@
 //! writes; every one is identical across all fixture files.
 
 use super::cues::{Cue, CueKind, CueList, CueListKind, CueStatus};
-use super::song_structure::{BODY_START, MASK, Mood, SongStructure};
+use super::song_structure::{BODY_START, Mood, SongStructure, apply_mask};
 use super::{AnlzFile, Beat, BeatGrid, ExtendedBeatGrid, Section, Waveform, WaveformKind};
 
 const FILE_HEADER_TAIL: [u8; 16] = [0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -244,16 +244,12 @@ fn song_structure(structure: &SongStructure) -> Vec<u8> {
             entry[12 + 2 * i..14 + 2 * i].copy_from_slice(&beat.to_be_bytes());
         }
         entry[19] = phrase.k3;
-        if let Some(fill) = phrase.fill_beat {
-            entry[21] = 1;
-            entry[22..24].copy_from_slice(&fill.to_be_bytes());
-        }
+        entry[21] = u8::from(phrase.fill);
+        entry[22..24].copy_from_slice(&phrase.fill_beat.to_be_bytes());
         body.extend(entry);
     }
     if structure.masked {
-        for (byte, mask) in body.iter_mut().zip(MASK.iter().cycle()) {
-            *byte ^= mask.wrapping_add(count as u8);
-        }
+        apply_mask(&mut body, count, structure.masked_whole);
     }
 
     // The header ends 14 bytes into the body; split the body accordingly.

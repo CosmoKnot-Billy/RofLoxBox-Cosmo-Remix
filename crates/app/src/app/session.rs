@@ -101,7 +101,8 @@ impl RofLoxBoxApp {
             self.headphone_volume = level.clamp(0.0, 1.0);
         }
         if let Some(zoom) = session.zoom {
-            self.seconds_visible = zoom.clamp(2.0, 30.0);
+            let range = super::ZOOM_SECONDS;
+            self.seconds_visible = zoom.clamp(*range.start(), *range.end());
         }
         let fx = &mut self.effects;
         if let Some(kind) = session.fx.kind.and_then(|i| BeatFxKind::ALL.get(i)) {

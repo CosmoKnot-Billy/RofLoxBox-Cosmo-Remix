@@ -1232,6 +1232,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 grid_strength: 0.0,
                 cue_size: 1.0,
                 slip: engine.slip_position_secs(index),
+                sections: &track.sections,
+                phrase_ticks: &track.phrase_ticks,
             };
             let shown = engine.display_position_secs(index);
             draw_overview(&ui.painter_at(rect), rect, &track.waveform, shown, track.duration, &markers);

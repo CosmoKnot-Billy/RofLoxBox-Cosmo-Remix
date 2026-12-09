@@ -26,6 +26,7 @@ mod preview;
 mod rekordbox_db;
 mod rekordbox_save;
 mod screen_layout;
+mod sections;
 mod stems;
 mod tour;
 mod update;

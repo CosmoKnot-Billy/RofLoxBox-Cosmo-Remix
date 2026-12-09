@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use anyhow::{Context, Result};
 use rofloxbox_formats::anlz::{
     AnlzFile, Beat, BeatGrid, Cue as AnlzCue, CueKind as AnlzCueKind, CueList, CueListKind,
-    CueStatus, HotCueColor, Section, Waveform, WaveformKind,
+    CueStatus, HotCueColor, Section, SongStructure, Waveform, WaveformKind,
 };
 use rofloxbox_formats::pdb::{
     Album, Artist, Database, DatabaseWriter, Genre, Key, Label, PlaylistTables, Track, TrackExtras,
@@ -446,6 +446,7 @@ fn rekordbox_analysis(
         None => !track.tempo.is_empty(),
     };
     let grid = collection_grid(track);
+    let original_grid = dat.beat_grid().cloned();
     let original_cues: Vec<AnlzCue> = ext
         .iter()
         .chain([&dat])
@@ -477,7 +478,7 @@ fn rekordbox_analysis(
     set_path(&mut dat);
     basic(&mut dat, true);
     if grid_changed {
-        replace_grid(&mut dat, grid);
+        replace_grid(&mut dat, grid.clone());
     }
     let ext = ext.map(|mut ext| {
         set_path(&mut ext);
@@ -485,6 +486,14 @@ fn rekordbox_analysis(
         if grid_changed {
             // Its summary of the old grid would no longer match.
             ext.sections.retain(|s| !matches!(s, Section::ExtendedBeatGrid(_)));
+            // Phrases count beats: move them onto the new grid by time.
+            ext.sections.retain_mut(|s| match (s, &original_grid) {
+                (Section::SongStructure(structure), Some(old)) => {
+                    regrid_phrases(structure, old, &grid)
+                }
+                (Section::SongStructure(_), None) => false,
+                _ => true,
+            });
         }
         let (hot, memory) = collection_cues(track, &original_cues);
         let mut put = Some((hot, memory));
@@ -512,6 +521,65 @@ fn rekordbox_analysis(
         f
     });
     (dat, ext, two_ex)
+}
+
+/// Moves phrases from beats of `old` to the beats of `new` at the same time.
+/// A phrase on a downbeat goes to the nearest downbeat, so phrases follow a
+/// moved bar line. Returns `false` when nothing is left to keep (no grid, or
+/// every phrase fell outside it).
+fn regrid_phrases(structure: &mut SongStructure, old: &BeatGrid, new: &BeatGrid) -> bool {
+    if old.beats.is_empty() || new.beats.is_empty() {
+        return false;
+    }
+    let old_beat = |beat: u16| old.beats.get(usize::from(beat).checked_sub(1)?);
+    let nearest = |time: u32, downbeat: bool| -> u16 {
+        let best = new
+            .beats
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !downbeat || b.bar_position == 1)
+            .min_by_key(|(_, b)| b.time_ms.abs_diff(time))
+            .map(|(i, _)| i);
+        // A grid without downbeats: any beat.
+        let i = best.unwrap_or_else(|| {
+            new.beats.partition_point(|b| b.time_ms < time).min(new.beats.len() - 1)
+        });
+        u16::try_from(i + 1).unwrap_or(u16::MAX)
+    };
+    let moved = |beat: u16, bar: bool| -> u16 {
+        match old_beat(beat) {
+            Some(b) => nearest(b.time_ms, bar && b.bar_position == 1),
+            None => beat,
+        }
+    };
+
+    let mut last = 0;
+    structure.phrases.retain_mut(|phrase| {
+        // The first phrase starts the track wherever its beat 1 is.
+        let beat = if phrase.beat == 1 { 1 } else { moved(phrase.beat, true) };
+        if beat <= last {
+            return false; // two phrases on one beat: the later one goes
+        }
+        last = beat;
+        phrase.beat = beat;
+        for extra in &mut phrase.extra_beats {
+            if *extra != 0 {
+                *extra = moved(*extra, true);
+            }
+        }
+        if phrase.fill_beat != 0 {
+            phrase.fill_beat = moved(phrase.fill_beat, false);
+        }
+        true
+    });
+    for (i, phrase) in structure.phrases.iter_mut().enumerate() {
+        phrase.index = u16::try_from(i + 1).unwrap_or(u16::MAX);
+    }
+    structure.end_beat = match old_beat(structure.end_beat) {
+        Some(b) => nearest(b.time_ms, false),
+        None => u16::try_from(new.beats.len() + 1).unwrap_or(u16::MAX),
+    };
+    !structure.phrases.is_empty()
 }
 
 pub(crate) fn replace_grid(file: &mut AnlzFile, grid: BeatGrid) {
@@ -880,6 +948,66 @@ fn own_analysis(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grid(bpm: f64, first_bar_position: u16, beats: u32) -> BeatGrid {
+        let step = 60_000.0 / bpm;
+        let beats = (0..beats).map(|n| Beat {
+            bar_position: ((u32::from(first_bar_position) - 1 + n) % 4 + 1) as u16,
+            tempo: (bpm * 100.0) as u16,
+            time_ms: (f64::from(n) * step).round() as u32,
+        });
+        BeatGrid { beats: beats.collect() }
+    }
+
+    fn phrase(index: u16, beat: u16, kind: u16) -> rofloxbox_formats::anlz::Phrase {
+        rofloxbox_formats::anlz::Phrase {
+            index,
+            beat,
+            kind,
+            k1: 0,
+            k2: 0,
+            k3: 0,
+            b: 0,
+            extra_beats: [0; 3],
+            fill: false,
+            fill_beat: 0,
+        }
+    }
+
+    /// Phrases follow an edited grid by time; ones on a downbeat stay on
+    /// one, and phrases that end up on the same beat are merged.
+    #[test]
+    fn phrases_follow_an_edited_grid() {
+        // 120 BPM, downbeat on beat 1.
+        let old = grid(120.0, 1, 200);
+        // Same tempo, but the bar line moved: the first beat is beat 4 of a bar.
+        let new = grid(120.0, 4, 200);
+        let mut phrases = vec![phrase(1, 1, 1), phrase(2, 33, 2), phrase(3, 34, 3)];
+        let fill =
+            rofloxbox_formats::anlz::Phrase { fill: true, fill_beat: 95, ..phrase(4, 65, 5) };
+        phrases.push(fill);
+        let mut structure = SongStructure {
+            mood: rofloxbox_formats::anlz::Mood::High,
+            end_beat: 129,
+            bank: 0,
+            phrases,
+            unknown: 0x100,
+            masked: true,
+            masked_whole: false,
+        };
+        assert!(regrid_phrases(&mut structure, &old, &new));
+        let beats: Vec<(u16, u16)> = structure.phrases.iter().map(|p| (p.index, p.beat)).collect();
+        // Old beat 33 (16 s) → the nearest new downbeat, beat 34; old 34 isn't
+        // a downbeat and also lands on 34, so it goes.
+        assert_eq!(beats, [(1, 1), (2, 34), (3, 66)]);
+        assert_eq!(structure.phrases[2].fill_start(), Some(95));
+        assert_eq!(structure.end_beat, 129);
+
+        // Twice the tempo: the same times are twice as many beats in.
+        structure.phrases = vec![phrase(1, 1, 1), phrase(2, 33, 2)];
+        assert!(regrid_phrases(&mut structure, &old, &grid(240.0, 1, 400)));
+        assert_eq!(structure.phrases[1].beat, 65);
+    }
 
     /// A beat loop's length in beats goes into its extended entry, as
     /// rekordbox writes it; a loop set by hand has none.

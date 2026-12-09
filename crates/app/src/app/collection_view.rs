@@ -1588,6 +1588,17 @@ impl RofLoxBoxApp {
                 let gain = loaded.gain_db;
                 self.collection.update_track(loaded.id, |t| t.gain_db = Some(gain));
             }
+            // Sections set by hand (none: back to the analysis).
+            if std::mem::take(&mut deck.sections_changed)
+                && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)
+            {
+                let marks = if loaded.sections_edited {
+                    crate::sections::to_marks(&loaded.sections)
+                } else {
+                    Vec::new()
+                };
+                self.collection.update_track(loaded.id, |t| t.sections = marks);
+            }
             // Detected on load: fills in only what the collection lacks.
             if std::mem::take(&mut deck.analysed)
                 && let Some(loaded) = deck.track.as_ref().filter(|t| t.from_collection)

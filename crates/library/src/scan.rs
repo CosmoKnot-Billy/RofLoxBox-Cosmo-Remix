@@ -72,6 +72,7 @@ impl ScannedFile {
             derived: None,
             gain_db: None,
             rekordbox_path: None,
+            sections: Vec::new(),
         };
         self.apply_to(&mut track);
         track

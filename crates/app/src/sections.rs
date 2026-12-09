@@ -1,0 +1,486 @@
+//! A track's sections (phrases with their role: intro, build-up, drop, …)
+//! for the decks: read from the track's analysis files when they have them,
+//! otherwise worked out from the audio.
+
+use eframe::egui::Color32;
+use rofloxbox_analysis::structure::{
+    Label, LabelSettings, PhraseInput, PhraseSettings, beat_features, label_phrases, phrase_changes,
+};
+use rofloxbox_audio::TrackAudio;
+use rofloxbox_formats::anlz::{BeatGrid, Mood, SongStructure};
+
+/// What a section is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    Intro,
+    BuildUp,
+    Drop,
+    Break,
+    Outro,
+    /// Verses of vocal-led tracks, numbered as the analysis gives them.
+    Verse(u8),
+    /// The chorus of a vocal-led track.
+    Chorus,
+    Bridge,
+}
+
+impl SectionKind {
+    pub fn name(self) -> String {
+        match self {
+            Self::Intro => "Intro".into(),
+            Self::BuildUp => "Build-up".into(),
+            Self::Drop => "Drop".into(),
+            Self::Break => "Break".into(),
+            Self::Outro => "Outro".into(),
+            Self::Verse(n) => format!("Verse {n}"),
+            Self::Chorus => "Chorus".into(),
+            Self::Bridge => "Bridge".into(),
+        }
+    }
+
+    /// The kind a name (as [`SectionKind::name`] gives it) stands for.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "Intro" => Self::Intro,
+            "Build-up" => Self::BuildUp,
+            "Drop" => Self::Drop,
+            "Break" => Self::Break,
+            "Outro" => Self::Outro,
+            "Chorus" => Self::Chorus,
+            "Bridge" => Self::Bridge,
+            other => Self::Verse(other.strip_prefix("Verse ")?.parse().ok()?),
+        })
+    }
+
+    pub fn color(self) -> Color32 {
+        match self {
+            Self::Intro => Color32::from_rgb(70, 170, 200),
+            Self::BuildUp => Color32::from_rgb(240, 180, 40),
+            Self::Drop | Self::Chorus => Color32::from_rgb(235, 60, 90),
+            Self::Break => Color32::from_rgb(90, 110, 235),
+            Self::Outro => Color32::from_rgb(110, 150, 170),
+            Self::Verse(_) => Color32::from_rgb(90, 200, 110),
+            Self::Bridge => Color32::from_rgb(170, 100, 220),
+        }
+    }
+}
+
+/// One phrase: when it starts and ends (seconds) and what it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Section {
+    pub start: f64,
+    pub end: f64,
+    pub kind: SectionKind,
+}
+
+/// The kinds a section can be set to by hand.
+pub const CHOICES: [SectionKind; 8] = [
+    SectionKind::Intro,
+    SectionKind::BuildUp,
+    SectionKind::Drop,
+    SectionKind::Break,
+    SectionKind::Outro,
+    SectionKind::Verse(1),
+    SectionKind::Chorus,
+    SectionKind::Bridge,
+];
+
+/// Sections set by hand, as the collection keeps them (starts only).
+pub fn from_marks(marks: &[rofloxbox_library::SectionMark], duration: f64) -> Vec<Section> {
+    let mut marks: Vec<(f64, SectionKind)> = marks
+        .iter()
+        .filter_map(|m| Some((m.start, SectionKind::parse(&m.kind)?)))
+        .filter(|m| m.0 < duration)
+        .collect();
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    marks
+        .iter()
+        .enumerate()
+        .map(|(i, &(start, kind))| Section {
+            start: if i == 0 { 0.0 } else { start },
+            end: marks.get(i + 1).map_or(duration, |m| m.0),
+            kind,
+        })
+        .collect()
+}
+
+/// Sections as the collection keeps them.
+pub fn to_marks(sections: &[Section]) -> Vec<rofloxbox_library::SectionMark> {
+    sections
+        .iter()
+        .map(|s| rofloxbox_library::SectionMark { start: s.start, kind: s.kind.name() })
+        .collect()
+}
+
+/// The downbeat nearest `seconds`, or `seconds` itself without a grid.
+pub fn nearest_downbeat(beats: &[(f64, u16)], seconds: f64) -> f64 {
+    beats
+        .iter()
+        .filter(|b| b.1 == 1)
+        .map(|b| b.0)
+        .min_by(|a, b| (a - seconds).abs().total_cmp(&(b - seconds).abs()))
+        .unwrap_or(seconds)
+}
+
+/// Shortest section splitting leaves (seconds).
+const SHORTEST: f64 = 0.5;
+
+/// Splits the section around `at` (seconds, put on the nearest downbeat)
+/// in two of the same kind.
+pub fn split(sections: &mut Vec<Section>, beats: &[(f64, u16)], at: f64) {
+    let at = nearest_downbeat(beats, at);
+    let Some(i) = sections.iter().position(|s| at > s.start + SHORTEST && at < s.end - SHORTEST)
+    else {
+        return;
+    };
+    let second = Section { start: at, ..sections[i] };
+    sections[i].end = at;
+    sections.insert(i + 1, second);
+}
+
+/// Joins section `index` to the one before it (which keeps its kind).
+pub fn merge_with_previous(sections: &mut Vec<Section>, index: usize) {
+    if index == 0 || index >= sections.len() {
+        return;
+    }
+    sections[index - 1].end = sections[index].end;
+    sections.remove(index);
+}
+
+/// What something dragged along the waveform lands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Snap {
+    /// The nearest beat.
+    Beat,
+    /// Wherever it is let go.
+    Free,
+}
+
+/// `to` put on the grid as `snap` says (unchanged without a grid).
+pub fn snap_time(beats: &[(f64, u16)], to: f64, snap: Snap) -> f64 {
+    match snap {
+        Snap::Free => to,
+        Snap::Beat => beats
+            .iter()
+            .map(|b| b.0)
+            .min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs()))
+            .unwrap_or(to),
+    }
+}
+
+/// Moves where section `index` starts (and the one before ends) to `to`,
+/// put on the grid as `snap` says, keeping both sections a little long.
+pub fn move_start(
+    sections: &mut [Section],
+    beats: &[(f64, u16)],
+    index: usize,
+    to: f64,
+    snap: Snap,
+) {
+    if index == 0 || index >= sections.len() {
+        return;
+    }
+    let (low, high) = (sections[index - 1].start, sections[index].end);
+    let inside = |t: f64| t > low + 0.01 && t < high - 0.01;
+    let at = match snap {
+        Snap::Beat if !beats.is_empty() => beats
+            .iter()
+            .map(|b| b.0)
+            .filter(|&t| inside(t))
+            .min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs())),
+        _ => (high - low > 2.0 * SHORTEST).then(|| to.clamp(low + SHORTEST, high - SHORTEST)),
+    };
+    if let Some(at) = at {
+        sections[index - 1].end = at;
+        sections[index].start = at;
+    }
+}
+
+/// A section's length on the grid: "8 bars", "7 bars 3 beats", "3 beats".
+pub fn length_text(section: &Section, beats: &[(f64, u16)]) -> String {
+    let count =
+        beats.iter().filter(|b| b.0 >= section.start - 0.01 && b.0 < section.end - 0.01).count();
+    let (bars, rest) = (count / 4, count % 4);
+    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+    match (bars, rest) {
+        (0, _) => plural(rest, "beat"),
+        (_, 0) => plural(bars, "bar"),
+        _ => format!("{} {}", plural(bars, "bar"), plural(rest, "beat")),
+    }
+}
+
+/// Sections from an analysis file's phrases: their beat numbers count
+/// beats of `grid`, the grid stored with them.
+///
+/// Phrases that don't start on a downbeat of `beats` (the grid the deck
+/// shows) move to its next downbeat. In about a quarter of analysed tracks
+/// the file's phrases all sit on another beat of the bar, mostly one beat
+/// early; there the music changes on the grid's next downbeat (measured on
+/// 72 drops: 42% exactly there, 11% on the file's line).
+pub fn from_file(
+    structure: &SongStructure,
+    grid: &BeatGrid,
+    beats: &[(f64, u16)],
+    duration: f64,
+) -> Vec<Section> {
+    let time_of = |beat: u16| {
+        let index = usize::from(beat).checked_sub(1)?;
+        grid.beats.get(index).map(|b| f64::from(b.time_ms) / 1000.0)
+    };
+    let on_downbeat =
+        |t: f64| beats.iter().find(|b| b.1 == 1 && b.0 >= t - 0.02).map_or(t, |b| b.0);
+    let end = time_of(structure.end_beat).unwrap_or(duration).min(duration);
+    let mut starts: Vec<(f64, SectionKind)> = structure
+        .phrases
+        .iter()
+        .filter_map(|p| Some((on_downbeat(time_of(p.beat)?), file_kind(structure.mood, p.kind))))
+        .collect();
+    // Two phrases moved onto one downbeat: the later one stays.
+    starts.dedup_by(|later, earlier| {
+        let same = (later.0 - earlier.0).abs() < 0.01;
+        if same {
+            earlier.1 = later.1;
+        }
+        same
+    });
+    let mut out: Vec<Section> = starts
+        .iter()
+        .enumerate()
+        .map(|(i, &(start, kind))| {
+            let next = starts.get(i + 1).map_or(end, |s| s.0);
+            Section { start, end: next, kind }
+        })
+        .filter(|s| s.end > s.start)
+        .collect();
+    // The first phrase starts at the track's start, wherever its first beat is.
+    if let Some(first) = out.first_mut() {
+        first.start = 0.0;
+    }
+    out
+}
+
+/// A file's phrase kind as a section.
+fn file_kind(mood: Mood, kind: u16) -> SectionKind {
+    match (mood, kind) {
+        (_, 1) => SectionKind::Intro,
+        (Mood::High, 2) => SectionKind::BuildUp,
+        (Mood::High, 3) => SectionKind::Break,
+        (Mood::High, 5) => SectionKind::Drop,
+        (Mood::High, 6) => SectionKind::Outro,
+        (Mood::Low, 2..=4) => SectionKind::Verse(1),
+        (Mood::Low, 5..=7) => SectionKind::Verse(2),
+        (Mood::Mid | Mood::Unknown(_), 2..=7) => SectionKind::Verse((kind - 1) as u8),
+        (_, 8) => SectionKind::Bridge,
+        (_, 9) => SectionKind::Chorus,
+        (_, 10) => SectionKind::Outro,
+        _ => SectionKind::Drop,
+    }
+}
+
+/// A change at least this big (standardised over the track) keeps two
+/// phrases of one kind apart as sections.
+const STRONG_CHANGE: f64 = 1.5;
+/// Longest section made by joining phrases of one kind, in beats (32 bars).
+const LONGEST_JOINED: usize = 128;
+
+/// Sections worked out from the audio on `beats` (times with bar
+/// positions), and where phrases start inside them. Phrases of one kind
+/// make one section, unless the music clearly changes between them or the
+/// section would pass 32 bars. Empty without a grid.
+pub fn analyse(audio: &TrackAudio, beats: &[(f64, u16)]) -> (Vec<Section>, Vec<f64>) {
+    let Some(downbeat) = beats.iter().position(|b| b.1 == 1) else {
+        return (Vec::new(), Vec::new());
+    };
+    if beats.len() < 32 {
+        return (Vec::new(), Vec::new());
+    }
+    let times: Vec<f64> = beats.iter().map(|b| b.0).collect();
+    let features = beat_features(&audio.to_f32(), audio.sample_rate, &times);
+    let input = PhraseInput::new(&features, downbeat);
+    let changes = phrase_changes(&input, &PhraseSettings::default());
+    let mut starts = vec![0];
+    starts.extend(changes.iter().map(|c| c.0));
+    let labels = label_phrases(&input, &starts, beats.len(), &LabelSettings::default());
+    let kind_of = |label: Label| match label {
+        Label::Intro => SectionKind::Intro,
+        Label::Up => SectionKind::BuildUp,
+        Label::Chorus => SectionKind::Drop,
+        Label::Down => SectionKind::Break,
+        Label::Outro => SectionKind::Outro,
+    };
+    let duration = audio.duration_secs();
+    // (first beat, kind) of each section.
+    let mut sections: Vec<(usize, SectionKind)> = Vec::new();
+    let mut ticks = Vec::new();
+    for (i, (&beat, label)) in starts.iter().zip(labels).enumerate() {
+        let kind = kind_of(label);
+        let end = starts.get(i + 1).copied().unwrap_or(beats.len());
+        let strong = i > 0 && changes[i - 1].1 >= STRONG_CHANGE;
+        match sections.last() {
+            Some(&(first, last)) if last == kind && !strong && end - first <= LONGEST_JOINED => {
+                ticks.push(times[beat]);
+            }
+            _ => sections.push((beat, kind)),
+        }
+    }
+    let sections = sections
+        .iter()
+        .enumerate()
+        .map(|(i, &(beat, kind))| Section {
+            start: if i == 0 { 0.0 } else { times[beat] },
+            end: sections.get(i + 1).map_or(duration, |next| times[next.0]),
+            kind,
+        })
+        .collect();
+    (sections, ticks)
+}
+
+/// Runs of phrases of one kind as one section each (a 32-bar drop made of
+/// four phrases is one drop), and where the phrases inside them start.
+pub fn merge_runs(phrases: &[Section]) -> (Vec<Section>, Vec<f64>) {
+    let mut sections: Vec<Section> = Vec::new();
+    let mut ticks = Vec::new();
+    for phrase in phrases {
+        match sections.last_mut() {
+            Some(last) if last.kind == phrase.kind => {
+                last.end = phrase.end;
+                ticks.push(phrase.start);
+            }
+            _ => sections.push(*phrase),
+        }
+    }
+    (sections, ticks)
+}
+
+/// The section playing at `seconds`, and how far into it: (index, bar
+/// within it from 1, its length in bars), counted on `beats`.
+pub fn at(
+    sections: &[Section],
+    beats: &[(f64, u16)],
+    seconds: f64,
+) -> Option<(usize, usize, usize)> {
+    let index = sections.iter().position(|s| seconds >= s.start && seconds < s.end)?;
+    let section = sections[index];
+    let bars_between = |from: f64, to: f64| {
+        beats.iter().filter(|b| b.1 == 1 && b.0 >= from - 0.01 && b.0 < to - 0.01).count()
+    };
+    let length = bars_between(section.start, section.end).max(1);
+    let bar = bars_between(section.start, seconds + 0.01).clamp(1, length);
+    Some((index, bar, length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rofloxbox_formats::anlz::{Beat, Phrase};
+
+    fn phrase(index: u16, beat: u16, kind: u16) -> Phrase {
+        Phrase {
+            index,
+            beat,
+            kind,
+            k1: 0,
+            k2: 0,
+            k3: 0,
+            b: 0,
+            extra_beats: [0; 3],
+            fill: false,
+            fill_beat: 0,
+        }
+    }
+
+    #[test]
+    fn sections_are_split_moved_merged_and_kept() {
+        // A downbeat every 2 s.
+        let beats: Vec<(f64, u16)> =
+            (0..120).map(|i| (f64::from(i) * 0.5, (i % 4 + 1) as u16)).collect();
+        let mut sections = vec![
+            Section { start: 0.0, end: 16.0, kind: SectionKind::Intro },
+            Section { start: 16.0, end: 60.0, kind: SectionKind::Drop },
+        ];
+        split(&mut sections, &beats, 31.3); // → 32 s, the nearest downbeat
+        assert_eq!(
+            (sections[1].end, sections[2].start, sections[2].kind),
+            (32.0, 32.0, SectionKind::Drop)
+        );
+        sections[2].kind = SectionKind::Break;
+        move_start(&mut sections, &beats, 1, 12.1, Snap::Beat); // → 12 s, a beat
+        assert_eq!((sections[0].end, sections[1].start), (12.0, 12.0));
+        move_start(&mut sections, &beats, 1, 13.4, Snap::Beat); // → 13.5 s
+        assert_eq!(sections[1].start, 13.5);
+        move_start(&mut sections, &beats, 1, 13.37, Snap::Free);
+        assert_eq!(sections[1].start, 13.37);
+        assert_eq!(snap_time(&beats, 13.37, Snap::Beat), 13.5);
+        move_start(&mut sections, &beats, 1, 13.4, Snap::Beat);
+        assert_eq!(length_text(&sections[0], &beats), "6 bars 3 beats");
+        move_start(&mut sections, &beats, 1, 12.0, Snap::Beat);
+        // Kept as the collection keeps it, and read back.
+        let marks = to_marks(&sections);
+        assert_eq!(marks[2].kind, "Break");
+        assert_eq!(from_marks(&marks, 60.0), sections);
+        merge_with_previous(&mut sections, 2);
+        assert_eq!(sections.len(), 2);
+        assert_eq!((sections[1].end, sections[1].kind), (60.0, SectionKind::Drop));
+        assert_eq!(SectionKind::parse("Verse 3"), Some(SectionKind::Verse(3)));
+    }
+
+    #[test]
+    fn phrases_of_one_kind_make_one_section() {
+        let phrase = |start: f64, end: f64, kind| Section { start, end, kind };
+        use SectionKind::{BuildUp, Drop, Intro};
+        let (sections, ticks) = merge_runs(&[
+            phrase(0.0, 10.0, Intro),
+            phrase(10.0, 20.0, BuildUp),
+            phrase(20.0, 30.0, Drop),
+            phrase(30.0, 40.0, Drop),
+            phrase(40.0, 50.0, Drop),
+        ]);
+        assert_eq!(
+            sections,
+            [phrase(0.0, 10.0, Intro), phrase(10.0, 20.0, BuildUp), phrase(20.0, 50.0, Drop)]
+        );
+        assert_eq!(ticks, [30.0, 40.0]);
+    }
+
+    #[test]
+    fn file_phrases_become_timed_sections() {
+        // 120 BPM: a beat every 500 ms, from 100 ms.
+        let grid = BeatGrid {
+            beats: (0..200)
+                .map(|i| Beat {
+                    bar_position: (i % 4 + 1) as u16,
+                    tempo: 12000,
+                    time_ms: 100 + i * 500,
+                })
+                .collect(),
+        };
+        let structure = SongStructure {
+            mood: Mood::High,
+            end_beat: 129,
+            bank: 0,
+            phrases: vec![phrase(1, 1, 1), phrase(2, 33, 2), phrase(3, 65, 5), phrase(4, 97, 6)],
+            unknown: 0,
+            masked: false,
+            masked_whole: false,
+        };
+        let beats: Vec<(f64, u16)> =
+            grid.beats.iter().map(|b| (f64::from(b.time_ms) / 1000.0, b.bar_position)).collect();
+        let sections = from_file(&structure, &grid, &beats, 120.0);
+        let kinds: Vec<SectionKind> = sections.iter().map(|s| s.kind).collect();
+        use SectionKind::{BuildUp, Drop, Intro, Outro};
+        assert_eq!(kinds, [Intro, BuildUp, Drop, Outro]);
+        assert_eq!(sections[0].start, 0.0);
+        assert_eq!((sections[1].start, sections[3].end), (16.1, 64.1));
+
+        // 4 bars into the drop (from 32.1 s): bar 5 of 8.
+        assert_eq!(at(&sections, &beats, 32.1 + 8.0 + 0.2), Some((2, 5, 8)));
+
+        // Phrases a beat early (on beat 4 of a bar) move to the downbeat.
+        let early = SongStructure {
+            phrases: vec![phrase(1, 1, 1), phrase(2, 32, 2), phrase(3, 64, 5)],
+            ..structure
+        };
+        let sections = from_file(&early, &grid, &beats, 120.0);
+        assert_eq!((sections[1].start, sections[2].start), (16.1, 32.1));
+    }
+}

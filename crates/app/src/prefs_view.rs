@@ -165,6 +165,15 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
         ui.radio_value(&mut p.analysis, AnalysisMethod::Rekordbox, "rekordbox-compatible");
         ui.radio_value(&mut p.analysis, AnalysisMethod::RofLoxBox, "RofLoxBox (quicker)");
     });
+    section(ui, "Sections", "Intro, build-up, drop, … on the waveforms.", |ui| {
+        ui.radio_value(&mut p.file_sections, false, "Worked out by RofLoxBox, for every track");
+        ui.radio_value(
+            &mut p.file_sections,
+            true,
+            "From the track's analysis files when it has them",
+        );
+        help(ui, "Sections you set by hand win either way. Takes effect as tracks load.");
+    });
     section(ui, "On load", "", |ui| {
         ui.horizontal(|ui| {
             ui.checkbox(&mut p.analyze_on_load, "Analyze BPM, beat grid and key on load");

@@ -1,16 +1,31 @@
 //! `PSSI`: phrase analysis ("song structure").
 //!
-//! Newer rekordbox versions XOR the section body with a fixed 19-byte
-//! pattern, offset by the phrase count.
+//! Newer files XOR the section body with a fixed 19-byte pattern, offset by
+//! the phrase count. Older files mask the whole body; newer ones leave body
+//! bytes 2–7 and 12–13 (zero in every file seen, the lighting bank among
+//! them) unmasked.
 
 use super::RawSection;
 use crate::bytes::{u8_at, u16_be_at};
 use crate::error::Result;
 
-pub(super) const MASK: [u8; 19] = [
+const MASK: [u8; 19] = [
     0xcb, 0xe1, 0xee, 0xfa, 0xe5, 0xee, 0xad, 0xee, 0xe9, 0xd2, 0xe9, 0xeb, 0xe1, 0xe9, 0xf3, 0xe8,
     0xe9, 0xf4, 0xe1,
 ];
+/// Body bytes that newer files leave unmasked.
+const UNMASKED: [std::ops::Range<usize>; 2] = [2..8, 12..14];
+
+/// Masks or unmasks a body (XOR is its own inverse); `whole` masks the
+/// bytes newer files leave alone too.
+pub(super) fn apply_mask(body: &mut [u8], count: u16, whole: bool) {
+    for (at, (byte, mask)) in body.iter_mut().zip(MASK.iter().cycle()).enumerate() {
+        if whole || !UNMASKED.iter().any(|r| r.contains(&at)) {
+            *byte ^= mask.wrapping_add(count as u8);
+        }
+    }
+}
+
 /// Start of the (possibly masked) body within the section.
 pub(super) const BODY_START: usize = 0x12;
 const PHRASES_START: usize = 0x0e;
@@ -29,6 +44,9 @@ pub struct SongStructure {
     pub unknown: u16,
     /// Whether the body was stored XOR-masked.
     pub masked: bool,
+    /// Whether the mask covered the whole body (older files), not only the
+    /// fields newer files mask.
+    pub masked_whole: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +72,18 @@ pub struct Phrase {
     /// How many of `extra_beats` a high-mood "Up 3" phrase uses.
     pub b: u8,
     pub extra_beats: [u16; 3],
+    /// Whether the phrase ends with a fill-in.
+    pub fill: bool,
+    /// Beat at which the fill-in starts. Some files keep a beat here with
+    /// `fill` off; it is kept so the section is written back unchanged.
+    pub fill_beat: u16,
+}
+
+impl Phrase {
     /// Beat at which a fill-in starts, if the phrase ends with one.
-    pub fill_beat: Option<u16>,
+    pub fn fill_start(&self) -> Option<u16> {
+        self.fill.then_some(self.fill_beat)
+    }
 }
 
 impl Phrase {
@@ -87,10 +115,11 @@ pub(super) fn parse(section: &RawSection<'_>) -> Result<SongStructure> {
     let mut body = section.bytes().get(BODY_START..).unwrap_or_default().to_vec();
 
     let masked = u16_be_at(&body, 0)? > MAX_PLAUSIBLE_MOOD;
+    // Newer files leave these bytes unmasked, and they are zero there.
+    let masked_whole = masked
+        && UNMASKED.iter().any(|r| body.get(r.clone()).is_some_and(|b| b.iter().any(|&x| x != 0)));
     if masked {
-        for (byte, mask) in body.iter_mut().zip(MASK.iter().cycle()) {
-            *byte ^= mask.wrapping_add(count as u8);
-        }
+        apply_mask(&mut body, count, masked_whole);
     }
 
     let mood = match u16_be_at(&body, 0)? {
@@ -116,7 +145,8 @@ pub(super) fn parse(section: &RawSection<'_>) -> Result<SongStructure> {
                 b: u8_at(11)?,
                 extra_beats: [u16_at(12)?, u16_at(14)?, u16_at(16)?],
                 k3: u8_at(19)?,
-                fill_beat: if u8_at(21)? != 0 { Some(u16_at(22)?) } else { None },
+                fill: u8_at(21)? != 0,
+                fill_beat: u16_at(22)?,
             })
         })
         .collect::<Result<_>>()?;
@@ -128,5 +158,6 @@ pub(super) fn parse(section: &RawSection<'_>) -> Result<SongStructure> {
         bank: u8_at(&body, 0x0c)?,
         phrases,
         masked,
+        masked_whole,
     })
 }

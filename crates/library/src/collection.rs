@@ -89,6 +89,19 @@ pub struct Track {
     /// entry (cues, grid, playlists and all) over to `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rekordbox_path: Option<PathBuf>,
+    /// Sections (phrases with their roles) set by hand; when there are any
+    /// they win over the analysis.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<SectionMark>,
+}
+
+/// A section set by hand: where it starts (seconds; it runs to the next
+/// one, the last to the end) and what it is ("Intro", "Build-up", "Drop",
+/// "Break", "Outro", "Verse 1", "Chorus", "Bridge").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SectionMark {
+    pub start: f64,
+    pub kind: String,
 }
 
 impl XmlTrack {
