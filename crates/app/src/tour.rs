@@ -33,6 +33,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("edit.toml", include_str!("../tours/edit.toml")),
     ("controller.toml", include_str!("../tours/controller.toml")),
     ("no-audio.toml", include_str!("../tours/no-audio.toml")),
+    ("sections.toml", include_str!("../tours/sections.toml")),
 ];
 
 /// A UI element a tour step can point at.
@@ -75,6 +76,10 @@ pub enum Target {
     EditLanes,
     EditRuler,
     EditSnap,
+    /// The section labels under a deck's overview (the first deck's).
+    SectionLabels,
+    /// A deck's QUEUE button (the first deck's).
+    QueueMode,
 }
 
 impl Target {
@@ -128,6 +133,11 @@ pub enum Condition {
     ControllerConnected,
     /// No audio output could be opened (tracks don't load or play).
     NoAudioOutput,
+    /// A deck on screen shows a track's sections (or none does).
+    SectionsShown,
+    NoSectionsShown,
+    /// The decks have a QUEUE button.
+    QueueButtonShown,
 }
 
 #[derive(Debug, Deserialize)]
@@ -253,6 +263,18 @@ impl Tag for egui::Response {
         });
         self
     }
+}
+
+/// Makes `rect` a tour target unless something else already is in this
+/// pass: for things drawn once per deck, the first deck's.
+pub fn mark_first(ctx: &egui::Context, rect: Rect, target: Target, clicked: bool) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let targets = &mut d.get_temp_mut_or_default::<Targets>(targets_id()).0;
+        if targets.get(&target).is_none_or(|seen| seen.pass != pass) {
+            targets.insert(target, Seen { rect, pass, clicked });
+        }
+    });
 }
 
 /// Where `target` was drawn in this pass or the one before, and whether it

@@ -172,7 +172,11 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
             true,
             "From the track's analysis files when it has them",
         );
-        help(ui, "Sections you set by hand win either way. Takes effect as tracks load.");
+        help(
+            ui,
+            "Sections you set by hand win either way. Also what goes into the analysis \
+             files when saving to the library and exporting to USB. Takes effect as tracks load.",
+        );
     });
     section(ui, "On load", "", |ui| {
         ui.horizontal(|ui| {

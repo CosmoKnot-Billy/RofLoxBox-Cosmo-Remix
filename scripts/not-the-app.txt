@@ -1,0 +1,11 @@
+# Paths whose changes leave the app as it is: documentation and repository
+# settings. A commit touching only these keeps the version, and uncommitted
+# changes to them don't make a build -dev (scripts/version.sh,
+# crates/app/build.rs). Git pathspecs: "*" also matches "/".
+*.md
+docs
+LICENSE
+.gitignore
+.github
+rustfmt.toml
+clippy.toml

@@ -1,8 +1,8 @@
 # Builds the installers for macOS, Windows and Linux on GitHub's machines,
 # only when started by hand (Actions → Release → Run workflow): releases are
 # normally built locally and uploaded with scripts/publish-release.sh. Every
-# commit is a version, 0.<number of commits>.0 (scripts/version.sh); a run
-# publishes it as the GitHub release v0.<n>.0, with the installers and
+# commit that changes the app is a version, 0.<n>.0 (scripts/version.sh); a
+# run publishes it as the GitHub release v0.<n>.0, with the installers and
 # their SHA-256 sums.
 #
 # Signing uses these repository secrets when present (Settings → Secrets

@@ -1358,6 +1358,10 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             );
             let id = ui.id().with(("section labels", index));
             let clicked = section_labels(ui, labels, track, &deck.section_queue, shown, id);
+            if !track.sections.is_empty() {
+                let target = crate::tour::Target::SectionLabels;
+                crate::tour::mark_first(ui.ctx(), labels, target, false);
+            }
             if let Some((layers, h)) = &strip {
                 let under = egui::Rect::from_min_size(
                     labels.left_bottom() + vec2(0.0, 2.0),
@@ -1437,13 +1441,13 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::QueueMode => {
-            if toggle_in(ui, deck.queue_mode, "QUEUE", RED)
-                .on_hover_text(
-                    "SHIFT + a hot cue queues it instead of deleting it: it plays when the \
-                     section playing ends (Shift-click a section to queue that)",
-                )
-                .clicked()
-            {
+            let button = toggle_in(ui, deck.queue_mode, "QUEUE", RED).on_hover_text(
+                "SHIFT + a hot cue queues it instead of deleting it: it plays when the \
+                 section playing ends (Shift-click a section to queue that)",
+            );
+            let target = crate::tour::Target::QueueMode;
+            crate::tour::mark_first(ui.ctx(), button.rect, target, button.clicked());
+            if button.clicked() {
                 deck.queue_mode = !deck.queue_mode;
             }
         }

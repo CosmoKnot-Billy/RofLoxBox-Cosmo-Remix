@@ -2064,6 +2064,16 @@ impl RofLoxBoxApp {
             Condition::HasMarkers => self.edit_view.has_markers(),
             Condition::PrefsTab(tab) => self.show_prefs && self.prefs_tab == tab,
             Condition::NotPrefsTab(tab) => !(self.show_prefs && self.prefs_tab == tab),
+            Condition::SectionsShown | Condition::NoSectionsShown => {
+                let shown = self.shown_decks().into_iter().any(|d| {
+                    self.decks[d].track.as_ref().is_some_and(|t| !t.sections.is_empty())
+                });
+                shown == (c == Condition::SectionsShown)
+            }
+            Condition::QueueButtonShown => self
+                .config
+                .deck_layout(self.config.four_decks)
+                .is_shown(crate::layout::DeckElement::QueueMode),
         }
     }
 

@@ -1,0 +1,71 @@
+# Sections on the decks, queuing them, and QUEUE mode. Shown once, the first
+# time a deck shows a track's sections. See crates/app/src/tour.rs for the
+# format.
+id = "sections"
+name = "Sections and queuing"
+start-when = ["sections-shown", "performance"]
+
+[[step]]
+target = "library-search"
+title = "Load a track"
+text = "Sections show once a track with a beat grid is on a deck. Drag one onto a deck."
+when = ["no-sections-shown"]
+wait = ["performance"]
+click-advances = false
+
+[[step]]
+target = "section-labels"
+title = "Sections"
+text = """
+Each track is split into sections: intro, build-up, drop, break, outro. \
+Click one to play from its start."""
+wait = ["performance", "sections-shown"]
+click-advances = false
+
+[[step]]
+target = "section-labels"
+title = "Queue what comes next"
+text = """
+Shift-click a section to queue it: when the section playing ends, the deck \
+jumps there, right on the beat. Queue more to play them in that order. \
+The number on a section shows how often it's queued.
+
+Shift+Option-click (Shift+Alt on Windows and Linux) takes one off \
+the queue. A plain click or a hot cue clears it."""
+wait = ["performance", "sections-shown"]
+click-advances = false
+
+[[step]]
+target = "section-labels"
+title = "Fix a section"
+text = """
+Drag a section's edge on the deck's waveform to move it: it snaps to the \
+beat, or holding Shift places it freely. Hot and memory cues drag the same way.
+
+Right-click the waveform to change a section's name, split it or join it \
+with the one before."""
+wait = ["performance", "sections-shown"]
+click-advances = false
+
+[[step]]
+target = "queue-mode"
+title = "QUEUE mode"
+text = """
+SHIFT + a hot cue normally deletes the cue. With QUEUE on it queues the \
+cue instead: it plays when the section playing ends.
+
+Keyboard: Shift+4 for the left deck, Shift+9 for the right. A controller button \
+can be mapped to it under Controller."""
+when = ["queue-button-shown"]
+wait = ["performance"]
+click-advances = false
+
+[[step]]
+target = "preferences"
+title = "Where sections come from"
+text = """
+Preferences > Analysis > Sections: worked out by RofLoxBox for every \
+track, or read from the track's analysis files. Sections you set by hand \
+always win."""
+wait = ["performance", "prefs-closed"]
+action = { label = "Open Analysis settings", open-prefs = "analysis" }

@@ -3,10 +3,10 @@
 # from the repository's Releases page, with their SHA-256 sums.
 #
 #   scripts/publish-release.sh           the pushed commit's version,
-#                                        v0.<number of commits>.0
+#                                        v0.<n>.0 (scripts/version.sh)
 #   scripts/publish-release.sh --dev     the -dev builds (uncommitted changes
 #                                        included), as a pre-release:
-#                                        v0.<commits + 1>.0-dev
+#                                        v0.<n + 1>.0-dev
 #   --draft (with either)                only you see it until you publish it
 #
 # Build first (scripts/build-macos.sh, build-windows.sh, build-linux.sh),
@@ -37,10 +37,10 @@ if [ -n "$DEV" ]; then
     TITLE="RofLoxBox $VERSION (pre-release)"
 else
     # The commit's own version, whatever is uncommitted.
-    VERSION=0.$(git rev-list --count HEAD).0
+    VERSION=$(scripts/version.sh --commit)
     KIND=""
     TITLE="RofLoxBox $VERSION"
-    if ! git diff --quiet HEAD; then
+    if [ "$(scripts/version.sh)" != "$VERSION" ]; then
         echo "Note: uncommitted changes are left out: publishing $VERSION, the commit's builds"
     fi
 fi

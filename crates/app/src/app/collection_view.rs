@@ -80,6 +80,8 @@ pub struct CollectionView {
     /// once no other analysis runs; looked for once a session.
     sections_waiting: Vec<u32>,
     sections_looked_for: bool,
+    /// How many tracks that pass started with (for its progress).
+    sections_total: usize,
     /// Files dropped on a playlist that go into it once the scan reading
     /// them is done: (playlist, files, in front of which entry; `None`: at
     /// the end).
@@ -251,6 +253,7 @@ impl RofLoxBoxApp {
                 .filter(|t| t.analysed_version != crate::sections::ANALYSIS_VERSION)
                 .map(|t| t.id)
                 .collect();
+            view.sections_total = view.sections_waiting.len();
         }
         let view = &mut self.collection_view;
         if view.analysis.is_none() && !view.sections_waiting.is_empty() {
@@ -545,7 +548,7 @@ impl RofLoxBoxApp {
                     .on_hover_text("Shortly after each change");
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.config.prefs.rekordbox_wait_closed, "Wait for rekordbox to close");
-                    crate::widgets::help(ui, "On: RofLoxBox looks for rekordbox before each save and saves only once it's closed (quitting waits for it too). Off: saves go in whether rekordbox runs or not; rekordbox may not show them until it's restarted, and changes it makes meanwhile stop the save until the library is read again.");
+                    crate::widgets::help(ui, "On: RofLoxBox looks for rekordbox before each save and saves only once it's closed (quitting waits for it too). Off: saves go in whether rekordbox runs or not; rekordbox may not show them until it's restarted. Changes it makes meanwhile are read in before saving; where both changed a track, RofLoxBox's change is kept.");
                 });
             });
         }
@@ -1762,18 +1765,40 @@ impl RofLoxBoxApp {
             }
         }
         if let Some((analysis, _, _)) = &self.collection_view.analysis {
-            let (done, total) = (analysis.received, analysis.total);
+            let view = &self.collection_view;
+            // The section pass goes in batches: its progress is the pass'.
+            let text = if analysis.detect {
+                format!("Analyzing {} of {}", analysis.received, analysis.total)
+            } else {
+                let left = view.sections_waiting.len() + analysis.total - analysis.received;
+                let total = view.sections_total.max(analysis.total);
+                format!("Finding sections: {} of {total} · {left} left", total - left.min(total))
+            };
+            let (done, total) = if analysis.detect {
+                (analysis.received, analysis.total)
+            } else {
+                let left = view.sections_waiting.len() + analysis.total - analysis.received;
+                let total = view.sections_total.max(analysis.total);
+                (total - left.min(total), total)
+            };
+            let mut stop = false;
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("Analyzing {done} of {total}"));
-                if ui
-                    .button(RichText::new("Stop").color(WARN))
-                    .on_hover_text("Stops after the tracks being read now; what's done is kept")
-                    .clicked()
-                {
-                    analysis.cancel();
-                }
+                ui.label(text);
+                let hint = if analysis.detect {
+                    "Stops after the tracks being read now; what's done is kept"
+                } else {
+                    "Once for each track, to show and save its sections. Stops after the \
+                     tracks being read now; the rest are done next time RofLoxBox starts"
+                };
+                stop = ui.button(RichText::new("Stop").color(WARN)).on_hover_text(hint).clicked();
             });
+            if stop {
+                analysis.cancel();
+                if !analysis.detect {
+                    self.collection_view.sections_waiting.clear();
+                }
+            }
             ui.add(
                 egui::ProgressBar::new(done as f32 / total.max(1) as f32)
                     .desired_width(220.0)

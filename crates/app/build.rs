@@ -1,5 +1,6 @@
-//! The version, 0.<number of commits>.0 like scripts/version.sh (with
-//! uncommitted changes: 0.<commits + 1>.0-dev), as `ROFLOXBOX_VERSION`. Windows: puts the app icon into the .exe, for
+//! The version, worked out like scripts/version.sh, as `ROFLOXBOX_VERSION`:
+//! 0.<commits that change the app>.0 (with uncommitted changes to it:
+//! 0.<n + 1>.0-dev). Windows: puts the app icon into the .exe, for
 //! Explorer, shortcuts and the taskbar. Needs a resource compiler (Visual
 //! Studio's rc.exe, or llvm-rc); without one the .exe builds without it.
 
@@ -23,16 +24,21 @@ fn main() {
     }
 }
 
+/// The commits made before docs-only ones kept the version, all counted
+/// (as in scripts/version.sh).
+const EARLIER_DOCS_ONLY: u64 = 3;
+
 /// A new commit moves the branch's ref (or packed-refs), so the count is
 /// worked out again then; a changed source or staging (the index) can make
-/// the build -dev or not.
+/// the build -dev or not. Documentation and repository settings
+/// (scripts/not-the-app.txt) count for neither.
 fn version() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let git = root.join(".git");
     println!("cargo:rerun-if-changed={}", git.join("HEAD").display());
     println!("cargo:rerun-if-changed={}", git.join("packed-refs").display());
     println!("cargo:rerun-if-changed={}", git.join("index").display());
-    for watched in ["crates", "scripts", "packaging", "Cargo.toml", "Cargo.lock", "README.md"] {
+    for watched in ["crates", "scripts", "packaging", "Cargo.toml", "Cargo.lock"] {
         println!("cargo:rerun-if-changed={}", root.join(watched).display());
     }
     if let Ok(head) = std::fs::read_to_string(git.join("HEAD"))
@@ -40,8 +46,19 @@ fn version() {
     {
         println!("cargo:rerun-if-changed={}", git.join(branch).display());
     }
+    // The app's paths: everything but those listed.
+    let listed = std::fs::read_to_string(root.join("scripts/not-the-app.txt")).unwrap_or_default();
+    let mut paths = vec![".".to_owned()];
+    paths.extend(
+        listed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| format!(":(exclude){l}")),
+    );
     let count = Command::new("git")
-        .args(["rev-list", "--count", "HEAD"])
+        .args(["rev-list", "--count", "HEAD", "--"])
+        .args(&paths)
         .current_dir(&root)
         .output()
         .ok()
@@ -51,13 +68,15 @@ fn version() {
         .filter(|s| !s.is_empty());
     // Changes to tracked files not committed yet: the version to come.
     let dirty = Command::new("git")
-        .args(["status", "--porcelain", "--untracked-files=no"])
+        .args(["status", "--porcelain", "--untracked-files=no", "--"])
+        .args(&paths)
         .current_dir(&root)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .is_some_and(|o| !o.stdout.is_empty());
-    let version = match count.and_then(|c| c.parse::<u64>().ok()) {
+    let count = count.and_then(|c| c.parse::<u64>().ok()).map(|c| c + EARLIER_DOCS_ONLY);
+    let version = match count {
         Some(count) if dirty => format!("0.{}.0-dev", count + 1),
         Some(count) => format!("0.{count}.0"),
         None => env!("CARGO_PKG_VERSION").to_owned(),
