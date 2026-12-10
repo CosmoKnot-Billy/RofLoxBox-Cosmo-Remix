@@ -37,9 +37,10 @@ mod waveform;
 mod waveform_look;
 mod widgets;
 
-/// The app icon for the window, taskbar and Dock (packaging/icon.svg).
+/// The app icon for the window, taskbar and Dock: Cosmo Remix's
+/// (packaging/cosmo-remix; roflox's is packaging/icon.svg).
 fn window_icon() -> eframe::egui::IconData {
-    let png = include_bytes!("../../../packaging/icons/RofLoxBox-256.png");
+    let png = include_bytes!("../../../packaging/cosmo-remix/icon-256.png");
     eframe::icon_data::from_png_bytes(png).unwrap_or_default()
 }
 
