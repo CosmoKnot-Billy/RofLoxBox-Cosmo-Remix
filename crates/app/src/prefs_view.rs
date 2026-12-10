@@ -186,13 +186,14 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
     });
     section(ui, "Auto cues", "Hot cues and memory cues set from a track's sections.", |ui| {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut p.auto_cues.enabled, "Set them on tracks as their sections are found");
+            ui.checkbox(&mut p.auto_cues.enabled, "Set them on new tracks as their sections are found");
             help(
                 ui,
-                "Only empty hot cue pads are filled; cues already there stay. Sections aren't \
-                 always right, so check the cues. For tracks you already have: right-click \
-                 them → Set auto cues, or Re-cue by rules to replace what the rules set before. \
-                 Rules for the same pad: the first that finds its section wins.",
+                "Only tracks added to the library while this is on, and only if they aren't \
+                 cued yet (no memory cues, nothing on the rules' pads). Tracks you already have \
+                 are never changed by themselves: right-click them → Set auto cues, or Re-cue by \
+                 rules. Sections aren't always right, so check the cues. Rules for the same \
+                 pad: the first that finds its section wins.",
             );
         });
         auto_cue_rules(ui, &mut p.auto_cues.rules);

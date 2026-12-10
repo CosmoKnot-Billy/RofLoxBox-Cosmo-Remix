@@ -389,6 +389,45 @@ pub fn track_sections(track: &Track) -> Vec<(f64, String)> {
 /// cues on pads the rules use, and (when a rule sets memory cues) memory
 /// cues named as auto cues are ("Drop", "Build-up 2", "Drop -16"). Other
 /// pads, memory cues and loops stay.
+/// Every track's cues at one moment, by file: a backup to restore from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CueBackup {
+    /// When it was made ("2026-12-10 14:02").
+    pub made: String,
+    pub tracks: Vec<BackedUp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackedUp {
+    pub path: std::path::PathBuf,
+    pub cues: Vec<Cue>,
+}
+
+impl CueBackup {
+    pub fn of(tracks: &[Track], made: String) -> Self {
+        let tracks = tracks
+            .iter()
+            .map(|t| BackedUp { path: t.path.clone(), cues: t.cues.clone() })
+            .collect();
+        Self { made, tracks }
+    }
+
+    /// The cues it has for a track at `path`, if any.
+    pub fn cues_for(&self, path: &std::path::Path) -> Option<&Vec<Cue>> {
+        self.tracks.iter().find(|b| b.path == path).map(|b| &b.cues)
+    }
+}
+
+/// Whether rules may set cues on `track` by themselves: it has no memory
+/// cues (loops aside) and nothing on the pads the rules use, i.e. it hasn't
+/// been cued yet.
+pub fn uncued(rules: &[Rule], track: &Track) -> bool {
+    track.cues.iter().all(|c| match c.kind {
+        CueKind::Hot(n) => !rules.iter().any(|r| r.target == Target::Hot(n)),
+        CueKind::Memory => c.end.is_some(),
+    })
+}
+
 /// With `hand_set`, memory cues set by hand go too (loops always stay).
 pub fn clear_for_recue(rules: &[Rule], track: &mut Track, hand_set: bool) {
     let memory = rules.iter().any(|r| r.target == Target::Memory);
@@ -798,6 +837,47 @@ mod tests {
         let mut bars: Vec<i64> = t.cues.iter().map(|c| ((c.start - 1.07) / bar).round() as i64).collect();
         bars.sort_unstable();
         assert_eq!(bars, [0, 16, 32, 64, 96, 112, 128, 144, 208, 224]);
+    }
+
+    #[test]
+    fn only_uncued_tracks_are_cued_by_themselves() {
+        let rules = [rule(Target::Hot(1), "Drop", Which::Nth(1), -16)];
+        let mut t = track();
+        assert!(uncued(&rules, &t));
+        // A on its own (a pad no rule uses), or a memory loop: still uncued.
+        t.cues.push(Cue { kind: CueKind::Hot(0), ..t_cue(1.0) });
+        t.cues.push(Cue { end: Some(3.0), ..t_cue(2.0) });
+        assert!(uncued(&rules, &t));
+        // A memory cue, or the rules' pad taken: cued already.
+        let mut m = t.clone();
+        m.cues.push(t_cue(4.0));
+        assert!(!uncued(&rules, &m));
+        t.cues.push(Cue { kind: CueKind::Hot(1), ..t_cue(5.0) });
+        assert!(!uncued(&rules, &t));
+    }
+
+    fn t_cue(start: f64) -> Cue {
+        Cue {
+            kind: CueKind::Memory,
+            start,
+            end: None,
+            color: None,
+            name: String::new(),
+            active: false,
+            loop_beats: None,
+        }
+    }
+
+    #[test]
+    fn a_backup_gives_back_the_cues() {
+        let mut t = track();
+        t.path = "/music/a.mp3".into();
+        t.cues = vec![t_cue(1.0), Cue { kind: CueKind::Hot(0), ..t_cue(2.0) }];
+        let backup = CueBackup::of(std::slice::from_ref(&t), "now".into());
+        let read: CueBackup =
+            serde_json::from_str(&serde_json::to_string(&backup).unwrap()).unwrap();
+        assert_eq!(read.cues_for(&t.path), Some(&t.cues));
+        assert_eq!(read.cues_for(std::path::Path::new("/music/b.mp3")), None);
     }
 
     #[test]
