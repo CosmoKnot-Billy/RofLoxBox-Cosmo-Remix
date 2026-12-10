@@ -146,6 +146,7 @@ impl RofLoxBoxApp {
     /// Takes finished separations to the decks and the collection, and
     /// shows progress.
     pub(super) fn poll_stems(&mut self, ctx: &egui::Context) {
+        self.poll_stem_download(ctx);
         // With stems on, the model is loaded ahead of the first track, once
         // the decks are done loading (not to slow the start down).
         let wanted = self.stem_model().filter(|_| self.config.prefs.live_stems);
@@ -231,6 +232,106 @@ impl RofLoxBoxApp {
         if self.stems.pending() > 0 || separating {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+
+    /// A finished download: the model is there, and chosen, or why not.
+    fn poll_stem_download(&mut self, ctx: &egui::Context) {
+        let Some(download) = &self.stem_download else { return };
+        let Some(outcome) = download.finished() else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            return;
+        };
+        let id = download.id;
+        self.stem_download = None;
+        match outcome {
+            Ok(()) => {
+                self.stem_models = stems::load_models(&stems::models_dir());
+                if self.stem_models.0.iter().any(|m| m.id == id) {
+                    self.config.prefs.stem_model = id.to_owned();
+                }
+                let name = self.stem_models.0.iter().find(|m| m.id == id).map(|m| m.name.clone());
+                self.status = Some(format!("{} is ready", name.unwrap_or_else(|| id.to_owned())));
+            }
+            Err(err) if err == "stopped" => {}
+            Err(err) => self.collection_view.error = Some(format!("Downloading the model: {err}")),
+        }
+    }
+
+    /// The models to choose from, one row each: the built-in ones first
+    /// (a Download button for one not downloaded yet), then the others in
+    /// the models folder.
+    fn model_list(&mut self, ui: &mut Ui) {
+        let chosen = self.stem_model().map(|m| m.id.clone());
+        for offer in &stems::download::BUILT_IN {
+            match self.stem_models.0.iter().find(|m| m.id == offer.id).cloned() {
+                Some(model) => self.model_row(ui, &model, chosen.as_deref()),
+                None => self.download_row(ui, offer),
+            }
+        }
+        let others: Vec<StemModel> = self
+            .stem_models
+            .0
+            .iter()
+            .filter(|m| !stems::download::BUILT_IN.iter().any(|b| b.id == m.id))
+            .cloned()
+            .collect();
+        for model in &others {
+            self.model_row(ui, model, chosen.as_deref());
+        }
+    }
+
+    /// A model there is: chosen with its radio button.
+    fn model_row(&mut self, ui: &mut Ui, model: &StemModel, chosen: Option<&str>) {
+        ui.horizontal(|ui| {
+            if ui.radio(chosen == Some(model.id.as_str()), &model.name).clicked() {
+                self.config.prefs.stem_model = model.id.clone();
+            }
+            ui.label(RichText::new(model.stems.join(", ")).small().weak());
+            let tag = match stems::tool(model) {
+                _ if model.built_in() => "built in".to_owned(),
+                Some(tool) => format!("uses {tool}"),
+                None => String::new(),
+            };
+            ui.label(RichText::new(tag).small().italics().weak());
+        });
+    }
+
+    /// A built-in model not downloaded yet: downloading it chooses it.
+    fn download_row(&mut self, ui: &mut Ui, offer: &'static stems::download::BuiltIn) {
+        ui.horizontal(|ui| {
+            match &self.stem_download {
+                Some(download) if download.id == offer.id => {
+                    ui.add(
+                        egui::ProgressBar::new(download.progress())
+                            .desired_width(90.0)
+                            .show_percentage(),
+                    );
+                    ui.label(offer.name);
+                    if ui.small_button("Stop").clicked() {
+                        download.cancel();
+                    }
+                }
+                _ => {
+                    let busy = self.stem_download.is_some();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Download"))
+                        .on_hover_text("Downloads it and chooses it; nothing else to install")
+                        .on_disabled_hover_text("One download at a time")
+                        .clicked()
+                    {
+                        self.stem_download =
+                            Some(stems::download::Download::start(offer, stems::models_dir()));
+                    }
+                    ui.label(RichText::new(offer.name).weak());
+                    ui.label(RichText::new(offer.stems.join(", ")).small().weak());
+                    let mut about = format!("{} MB", offer.megabytes());
+                    if !offer.about.is_empty() {
+                        about = format!("{}, {about}", offer.about);
+                    }
+                    ui.label(RichText::new(about).small().italics().weak());
+                }
+            }
+        });
     }
 
     /// Which Python runs the fast Demucs helper: found by itself, or picked.
@@ -319,28 +420,14 @@ impl RofLoxBoxApp {
             p.live_stems,
             p.demucs_python.clone(),
             p.keep_stems,
+            p.stems_gpu,
         );
         let dir = stems::models_dir();
-        let chosen = self.stem_model().map(|m| m.id.clone());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Model").strong().size(15.0));
             crate::widgets::help(ui, "A model is a folder with a model.toml.");
         });
-        if self.stem_models.0.is_empty() {
-            ui.label("No models yet. Add one of the presets below, or a folder of your own.");
-        }
-        ui.vertical(|ui| {
-            for model in &self.stem_models.0 {
-                ui.horizontal(|ui| {
-                    if ui.radio(chosen.as_deref() == Some(model.id.as_str()), &model.name).clicked() {
-                        self.config.prefs.stem_model = model.id.clone();
-                    }
-                    ui.label(RichText::new(model.stems.join(", ")).small().weak());
-                });
-            }
-        })
-        .response
-        .tour(crate::tour::Target::StemModels);
+        ui.vertical(|ui| self.model_list(ui)).response.tour(crate::tour::Target::StemModels);
         for error in &self.stem_models.1 {
             ui.label(RichText::new(format!("Not read: {error}")).small().color(WARN));
         }
@@ -355,26 +442,28 @@ impl RofLoxBoxApp {
         });
         ui.add_space(6.0);
         let open = std::mem::take(&mut self.open_stem_presets).then_some(true);
-        let presets = egui::CollapsingHeader::new("Add a preset").open(open).show(ui, |ui| {
-            for preset in &stems::PRESETS {
-                ui.horizontal(|ui| {
-                    let there = self.stem_models.0.iter().any(|m| m.id == preset.id);
-                    if ui.add_enabled(!there, egui::Button::new(preset.name)).clicked() {
-                        match stems::add_preset(&dir, preset) {
-                            Ok(()) => {
-                                self.stem_models = stems::load_models(&dir);
-                                self.status = Some(format!(
-                                    "Added {}; it needs the tool installed: {}",
-                                    preset.name, preset.install
-                                ));
+        let presets = egui::CollapsingHeader::new("Add a model that uses another tool")
+            .open(open)
+            .show(ui, |ui| {
+                for preset in &stems::PRESETS {
+                    ui.horizontal(|ui| {
+                        let there = self.stem_models.0.iter().any(|m| m.id == preset.id);
+                        if ui.add_enabled(!there, egui::Button::new(preset.name)).clicked() {
+                            match stems::add_preset(&dir, preset) {
+                                Ok(()) => {
+                                    self.stem_models = stems::load_models(&dir);
+                                    self.status = Some(format!(
+                                        "Added {}; it needs the tool installed: {}",
+                                        preset.name, preset.install
+                                    ));
+                                }
+                                Err(err) => self.collection_view.error = Some(format!("{err:#}")),
                             }
-                            Err(err) => self.collection_view.error = Some(format!("{err:#}")),
                         }
-                    }
-                });
-                ui.indent(preset.id, |ui| crate::widgets::command(ui, preset.install));
-            }
-        });
+                    });
+                    ui.indent(preset.id, |ui| crate::widgets::command(ui, preset.install));
+                }
+            });
         let presets = match presets.body_response {
             Some(body) => presets.header_response.union(body),
             None => presets.header_response,
@@ -398,6 +487,19 @@ impl RofLoxBoxApp {
             ui.checkbox(&mut self.config.prefs.stems_on_load, "Separate tracks when they load");
             self.demucs_python_prefs(ui);
         });
+        if stems::gpu_built_in() {
+            let on = &mut self.config.prefs.stems_gpu;
+            ui.horizontal(|ui| {
+                if ui.checkbox(on, "Use the GPU").changed() {
+                    // The next piece loads the model on the other device.
+                    stems::set_gpu(*on);
+                }
+                crate::widgets::help(
+                    ui,
+                    "Built-in models separate on the graphics chip: faster, and the processor stays free. Off: on the processor.",
+                );
+            });
+        }
         self.stem_cache_prefs(ui);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -429,6 +531,7 @@ impl RofLoxBoxApp {
             p.live_stems,
             p.demucs_python.clone(),
             p.keep_stems,
+            p.stems_gpu,
         ) != before
     }
 }

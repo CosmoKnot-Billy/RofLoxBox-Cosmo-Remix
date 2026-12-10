@@ -17,6 +17,16 @@
 //! by a pattern per stem under `[files]`. Separations are kept in a cache,
 //! per track and model.
 //!
+//! A built-in model runs in the app itself, no tool to install (see
+//! [`native`]): instead of a command it names its network files,
+//!
+//! ```toml
+//! name = "Demucs htdemucs"
+//! stems = ["drums", "bass", "other", "vocals"]
+//! engine = "demucs"
+//! networks = [{ file = "955717e8-8726e21a.th" }]
+//! ```
+//!
 //! The model is given RofLoxBox's own decoding of the track, so its stems
 //! start on the same sample as the original plays here and copied cues land
 //! where they were.
@@ -32,6 +42,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+
+mod demucs;
+pub mod download;
+#[cfg(target_os = "macos")]
+mod mps;
+pub mod native;
+
+pub use demucs::{gpu_built_in, set_gpu};
 use serde::Deserialize;
 
 /// On Windows, runs a command-line tool without opening a console window
@@ -55,7 +73,13 @@ const AUDIO: [&str; 7] = ["wav", "flac", "aif", "aiff", "mp3", "ogg", "m4a"];
 struct ModelFile {
     name: String,
     stems: Vec<String>,
+    #[serde(default)]
     command: Vec<String>,
+    /// `demucs`: runs in the app, with `networks` (Meta's checkpoints).
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    networks: Vec<native::NetworkFile>,
     #[serde(default)]
     files: BTreeMap<String, String>,
     #[serde(default)]
@@ -78,7 +102,17 @@ pub struct StemModel {
     /// For Demucs: the Python it is installed in, to run the fast helper
     /// with; found by itself when unset.
     pub python: Option<PathBuf>,
+    /// For a built-in model: its networks, run in the app; none for a
+    /// model that runs a command.
+    networks: Vec<native::NetworkFile>,
     dir: PathBuf,
+}
+
+impl StemModel {
+    /// Whether it runs in the app (no tool to install).
+    pub fn built_in(&self) -> bool {
+        !self.networks.is_empty()
+    }
 }
 
 pub fn models_dir() -> PathBuf {
@@ -184,6 +218,7 @@ pub fn load_models(dir: &Path) -> (Vec<StemModel>, Vec<String>) {
                 files: m.files,
                 install: m.install,
                 python: m.python,
+                networks: m.networks,
                 dir: folder,
             }),
             Err(err) => errors.push(format!("{id}: {err:#}")),
@@ -199,8 +234,12 @@ fn read_model(file: &Path) -> Result<ModelFile> {
     if model.stems.is_empty() {
         bail!("no stems listed");
     }
-    if model.command.is_empty() {
-        bail!("no command");
+    match model.engine.as_deref() {
+        Some("demucs") if model.networks.is_empty() => bail!("no networks listed"),
+        Some("demucs") => {}
+        Some(other) => bail!("unknown engine {other:?}"),
+        None if model.command.is_empty() => bail!("no command"),
+        None => {}
     }
     Ok(model)
 }
@@ -398,6 +437,8 @@ pub struct Separator {
     generation: Arc<AtomicU64>,
     pending: Arc<AtomicUsize>,
     running: Arc<Mutex<Option<Child>>>,
+    /// Set to stop a built-in model's run (it has no process to end).
+    stop: Arc<AtomicBool>,
 }
 
 impl Default for Separator {
@@ -407,19 +448,23 @@ impl Default for Separator {
         let generation = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicUsize::new(0));
         let running = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
         let (current, left, child) = (generation.clone(), pending.clone(), running.clone());
+        let stopping = stop.clone();
         std::thread::Builder::new()
             .name("stems".into())
             .spawn(move || {
+                native::set_stop(stopping.clone());
                 for (generation, job) in queue {
                     if generation == current.load(Ordering::Relaxed) {
+                        stopping.store(false, Ordering::Relaxed);
                         run(job, &events_tx, &child, &cache_dir());
                     }
                     left.fetch_sub(1, Ordering::Relaxed);
                 }
             })
             .expect("starting the stems thread");
-        Self { jobs, events, generation, pending, running }
+        Self { jobs, events, generation, pending, running, stop }
     }
 }
 
@@ -439,6 +484,7 @@ impl Separator {
     /// Stops the running separation and drops the waiting ones.
     pub fn cancel(&self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
         if let Ok(mut running) = self.running.lock()
             && let Some(child) = running.as_mut()
         {
@@ -679,6 +725,13 @@ impl Drop for Helper {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The tool a model's command runs (`demucs`, `audio-separator`), for
+/// telling models apart; none for a built-in one.
+pub fn tool(model: &StemModel) -> Option<String> {
+    let program = Path::new(model.command.first()?).file_stem()?;
+    Some(program.to_string_lossy().into_owned())
 }
 
 /// Whether the model's command runs `demucs`.
@@ -966,9 +1019,30 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
     let running = Mutex::new(None);
     let mut active: Vec<Live> = Vec::new();
     let mut helper: Option<Helper> = None;
+    // A built-in model's engine, kept loaded between pieces as the helper
+    // keeps its model.
+    let mut engine: Option<Arc<native::Engine>> = None;
     // Models whose helper would not start: they run as commands.
     let mut no_helper: Vec<StemModel> = Vec::new();
-    let mut ensure_helper = |model: &StemModel, helper: &mut Option<Helper>| {
+    let mut ensure_helper = |model: &StemModel,
+                             helper: &mut Option<Helper>,
+                             engine: &mut Option<Arc<native::Engine>>| {
+        if model.built_in() {
+            *helper = None;
+            // A failure shows when the piece runs.
+            let before = engine.take();
+            *engine = native::engine(&model.dir, &model.networks, &model.stems).ok();
+            // Newly loaded: its GPU programs made now, not on the first piece.
+            let new = match (&before, &*engine) {
+                (Some(old), Some(now)) => !Arc::ptr_eq(old, now),
+                (_, now) => now.is_some(),
+            };
+            if new && let Some(engine) = engine {
+                let _ = engine.warm();
+            }
+            return;
+        }
+        *engine = None;
         if helper.as_ref().is_some_and(|h| h.model == *model) || no_helper.contains(model) {
             return;
         }
@@ -991,8 +1065,11 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
         for message in messages {
             match message {
                 LiveMessage::Job(job) => start_live(job, events, cache, &mut active),
-                LiveMessage::Warm(model) => ensure_helper(&model, &mut helper),
-                LiveMessage::Rest => helper = None,
+                LiveMessage::Warm(model) => ensure_helper(&model, &mut helper, &mut engine),
+                LiveMessage::Rest => {
+                    helper = None;
+                    engine = None;
+                }
             }
         }
         for live in &mut active {
@@ -1007,7 +1084,7 @@ fn live_loop(queue: &Receiver<LiveMessage>, events: &Sender<Event>, cache: &Path
             })
             .min();
         let Some((_, i, first, end)) = next else { continue };
-        ensure_helper(&active[i].job.model, &mut helper);
+        ensure_helper(&active[i].job.model, &mut helper, &mut engine);
         let live = &mut active[i];
         if let Err(err) = live.separate((first, end), &mut helper, &running) {
             for &(deck, _) in &live.decks {
@@ -1184,6 +1261,9 @@ fn run_model(
     running: &Mutex<Option<Child>>,
     progress: &dyn Fn(Option<u32>),
 ) -> Result<BTreeMap<String, PathBuf>> {
+    if model.built_in() {
+        return run_built_in(model, wav, output, progress);
+    }
     let gpu = model_args(&model.command, true) != model_args(&model.command, false);
     let run = |gpu| match run_model_on(model, wav, output, work, running, progress, gpu) {
         Err(error) if old_demucs(&error) => {
@@ -1196,6 +1276,36 @@ fn run_model(
         Err(_) if gpu => run(false),
         result => result,
     }
+}
+
+/// Runs a built-in model on `wav`: its stems go to `output` as float WAV
+/// files at the model's rate.
+fn run_built_in(
+    model: &StemModel,
+    wav: &Path,
+    output: &Path,
+    progress: &dyn Fn(Option<u32>),
+) -> Result<BTreeMap<String, PathBuf>> {
+    let engine = native::engine(&model.dir, &model.networks, &model.stems)
+        .with_context(|| format!("{} could not start", model.name))?;
+    let audio = rofloxbox_audio::decode_file(wav)?;
+    let rate = engine.sample_rate();
+    let samples = if audio.sample_rate == rate {
+        audio.to_f32().into_owned()
+    } else {
+        rofloxbox_audio::resample(&audio.to_f32(), 2, audio.sample_rate, rate)
+    };
+    drop(audio);
+    let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+    let right: Vec<f32> = samples.iter().skip(1).step_by(2).copied().collect();
+    drop(samples);
+    let stems = engine.separate(&left, &right, &|done| progress(Some((done * 100.0) as u32)), &native::stopped)?;
+    std::fs::create_dir_all(output).with_context(|| format!("creating {}", output.display()))?;
+    for (name, [l, r]) in engine.sources().iter().zip(stems) {
+        let interleaved: Vec<f32> = l.iter().zip(&r).flat_map(|(l, r)| [*l, *r]).collect();
+        rofloxbox_audio::write_float_wav_file(&output.join(format!("{name}.wav")), rate, &interleaved)?;
+    }
+    find_stems(output, &model.stems, &model.files)
 }
 
 /// Set once Demucs turns down `--clip-mode none`: the release on PyPI
@@ -1483,6 +1593,7 @@ mod tests {
             name: "Test model".into(),
             stems: stems.iter().map(|s| s.to_string()).collect(),
             command: command.iter().map(|s| s.to_string()).collect(),
+            networks: Vec::new(),
             files: BTreeMap::new(),
             install: "pipx install no-such-tool".into(),
             python: None,

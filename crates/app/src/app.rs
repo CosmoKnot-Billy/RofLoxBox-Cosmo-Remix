@@ -169,6 +169,8 @@ pub struct RofLoxBoxApp {
     tour: Option<crate::tour::Running>,
     /// "Add a preset" on the Stems page opens (for a tour step).
     open_stem_presets: bool,
+    /// A built-in stems model being downloaded.
+    stem_download: Option<crate::stems::download::Download>,
     hotplug: hotplug::Hotplug,
     /// Each deck's jog bend at the last frame, to notice it ending.
     was_bending: [bool; DECKS],
@@ -252,6 +254,7 @@ struct Screenshot {
 impl RofLoxBoxApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut config = Config::load();
+        crate::stems::set_gpu(config.prefs.stems_gpu);
         // Left over from a run that didn't quit normally.
         if !config.prefs.keep_stems {
             crate::stems::clear_cache();
@@ -371,6 +374,7 @@ impl RofLoxBoxApp {
             tours: Vec::new(),
             tour: None,
             open_stem_presets: false,
+            stem_download: None,
             hotplug: Default::default(),
             was_bending: [false; DECKS],
             show_diagnostics: std::env::var_os("ROFLOXBOX_DIAGNOSTICS").is_some(),

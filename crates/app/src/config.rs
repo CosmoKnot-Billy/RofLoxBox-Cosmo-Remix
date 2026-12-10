@@ -252,6 +252,9 @@ pub struct Preferences {
     /// Separated stems stay on disk between runs (up to the cache's
     /// limit); off, they are deleted when the app quits.
     pub keep_stems: bool,
+    /// Built-in stem models run on the GPU where this build has one (a
+    /// Mac's, or NVIDIA's in a CUDA build); off, on the processor.
+    pub stems_gpu: bool,
     /// The passphrase of rekordbox's library (`master.db`): fetched from
     /// pyrekordbox the first time, or entered.
     pub rekordbox_key: String,
@@ -396,6 +399,7 @@ impl Default for Preferences {
             stems_on_load: true,
             demucs_python: None,
             keep_stems: false,
+            stems_gpu: true,
             rekordbox_key: String::new(),
             rekordbox_db: None,
             rekordbox_at_start: true,

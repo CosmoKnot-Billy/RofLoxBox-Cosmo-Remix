@@ -7,7 +7,7 @@ exclude = ["crates/graphify-out"]
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-or-later"
-rust-version = "1.88"
+rust-version = "1.92"
 
 # Debug builds: dependencies (decoding, the GUI) and the audio and analysis
 # crates at full speed, so the app runs smoothly while it is being worked

@@ -24,14 +24,37 @@ toml = "1.1.8"
 flate2 = "1.1.10"
 getrandom = "0.3"
 lofty = "0.24.0"
+rustfft = "6.4.1"
+# The built-in stems engine: the Demucs network, written with candle.
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+# Its processor work on a pool of its own, kept small.
+rayon = "1.12.0"
 
 # macOS draws through Metal (wgpu); other systems keep OpenGL.
+[features]
+# The stems engine on NVIDIA GPUs (Windows, Linux). Building needs NVIDIA's
+# CUDA toolkit, and the result starts only where NVIDIA's driver is: a
+# separate build, not the usual one.
+cuda = ["candle-core/cuda", "candle-nn/cuda"]
+# And convolutions through cuDNN (needs it installed too).
+cudnn = ["cuda", "candle-core/cudnn"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# The stems engine on the processor: Apple's Accelerate for its matrix
+# products.
+candle-core = { version = "0.11.1", features = ["accelerate"] }
+candle-nn = { version = "0.11.1", features = ["accelerate"] }
 eframe = { version = "0.33.3", features = ["wgpu"] }
 # Where the pointer is while files are dragged in from Finder.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSEvent", "NSScreen"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSArray"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSArray", "NSData", "NSDictionary", "NSValue", "NSString", "NSObject"] }
+# The stems engine on the Mac's GPU: the network as one Metal Performance
+# Shaders graph, compiled and fused by Apple.
+objc2-metal = "0.3.2"
+objc2-metal-performance-shaders = "0.3.2"
+objc2-metal-performance-shaders-graph = "0.3.2"
 
 # rekordbox's library is SQLCipher (encrypted SQLite): bundled, with the
 # system's crypto (CommonCrypto on macOS, libcrypto on Linux)...
