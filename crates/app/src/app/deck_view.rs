@@ -971,13 +971,14 @@ fn queued_badge(ui: &Ui, rect: egui::Rect, times: usize) {
 /// The track's sections as a row of labels (under the overview), each as
 /// wide as its part of the track, the one playing lit and the ones `queued`
 /// outlined, with how many times. Returns the one clicked (its index) and
-/// the keys held.
+/// the keys held. With `gate`, a click calls the section as a memory cue.
 fn section_labels(
     ui: &mut Ui,
     rect: egui::Rect,
     track: &crate::deck::LoadedTrack,
     queued: &[crate::deck::Queued],
     position: f64,
+    gate: bool,
     id: egui::Id,
 ) -> Option<(usize, egui::Modifiers)> {
     ui.painter().rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
@@ -991,8 +992,13 @@ fn section_labels(
         let (left, right) = (x_of(section.start) + 1.0, x_of(section.end) - 1.0);
         let area = egui::Rect::from_x_y_ranges(left..=right.max(left + 2.0), rect.y_range());
         let length = crate::sections::length_text(section, &track.beats);
+        let click = if gate {
+            "click to put the cue point here, as a memory cue (GATE)"
+        } else {
+            "click to play from here"
+        };
         let response = ui.interact(area, id.with(i), Sense::click()).on_hover_text(format!(
-            "{} · {length}: click to play from here; Shift-click to play it when the section \
+            "{} · {length}: {click}; Shift-click to play it when the section \
              playing ends (again to play it once more); Shift-Option-click to take one off",
             section.kind.name()
         ));
@@ -1357,7 +1363,8 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 vec2(width, labels_height),
             );
             let id = ui.id().with(("section labels", index));
-            let clicked = section_labels(ui, labels, track, &deck.section_queue, shown, id);
+            let clicked =
+                section_labels(ui, labels, track, &deck.section_queue, shown, deck.hot_cue_gate, id);
             if !track.sections.is_empty() {
                 let target = crate::tour::Target::SectionLabels;
                 crate::tour::mark_first(ui.ctx(), labels, target, false);
@@ -1396,8 +1403,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     let track = deck.track.as_ref();
                     let start = track.and_then(|t| t.sections.get(section)).map(|s| s.start);
                     deck.clear_section_queue();
-                    if let Some(start) = start {
-                        deck.play_from(start, engine);
+                    match start {
+                        // GATE: called as a memory cue is, the cue point
+                        // moved there and playback not started.
+                        Some(start) if deck.hot_cue_gate => deck.memory_go(start, None, engine),
+                        Some(start) => deck.play_from(start, engine),
+                        None => {}
                     }
                 }
             }
