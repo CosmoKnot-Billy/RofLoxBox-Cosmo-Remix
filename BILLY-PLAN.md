@@ -6,10 +6,10 @@ him to take each get their own branch off `main` and a pull request.
 
 ## Version numbers
 
-The window says **RB Cosmo Remix 1.0 (RofLoxBox 0.43.0)**:
+The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
-- **1.0 = my version.** Only changes when I say so: a fix makes it 1.1, a
-  new feature 2.0. It's in `packaging/cosmo-remix/VERSION`.
+- **0.1 = my version.** Only changes when I say so: 0.2, 0.3, … It stays
+  below 1.0 until RofLoxBox is 1.0. It's in `packaging/cosmo-remix/VERSION`.
 - **0.43.0 = roflox's version** my copy is built on (his latest release I
   have). It goes up by itself when his updates are pulled in.
 - Only Cosmo Remix builds show this (`scripts/build-cosmo-remix.sh`, and

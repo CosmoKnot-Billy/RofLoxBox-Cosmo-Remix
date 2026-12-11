@@ -1,6 +1,6 @@
 # Sourced by the Cosmo Remix builds, from the repository's root. Two versions:
-# Cosmo Remix's own (packaging/cosmo-remix/VERSION, bumped by hand: 1.1 for
-# fixes, 2.0 for a new feature) and the RofLoxBox it's built on (roflox's
+# Cosmo Remix's own (packaging/cosmo-remix/VERSION, bumped by hand: 0.2,
+# 0.3, … until RofLoxBox is 1.0) and the RofLoxBox it's built on (roflox's
 # version at the last upstream/main merged in, counted like version.sh).
 COSMO_REMIX_VERSION=$(cat packaging/cosmo-remix/VERSION)
 RB_VERSION=""

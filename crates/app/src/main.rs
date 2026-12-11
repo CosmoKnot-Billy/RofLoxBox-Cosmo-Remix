@@ -41,7 +41,7 @@ mod waveform;
 mod waveform_look;
 mod widgets;
 
-/// "RB Cosmo Remix 1.0 (RofLoxBox 0.44.0)" when built by
+/// "RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)" when built by
 /// scripts/build-cosmo-remix.sh, else roflox's "RofLoxBox 0.54.0".
 fn window_title() -> String {
     match (option_env!("COSMO_REMIX_VERSION"), option_env!("RB_VERSION")) {

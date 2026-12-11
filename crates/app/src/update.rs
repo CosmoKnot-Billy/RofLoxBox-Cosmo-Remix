@@ -1,5 +1,5 @@
 //! Looking for a newer release on GitHub, in the background. Cosmo Remix
-//! releases are tagged v1.0, v1.1, … (packaging/cosmo-remix/VERSION).
+//! releases are tagged v0.1, v0.2, … (packaging/cosmo-remix/VERSION).
 
 use std::sync::mpsc::{Receiver, channel};
 
