@@ -1,15 +1,27 @@
 # Billy's version of RofLoxBox
 
 My own features on top of roflox's RofLoxBox. His updates come in from
-`upstream/main`; my version lives on the `billy` branch. Features I'd like
+`upstream/main`; my version lives on the `cosmo-remix` branch. Features I'd like
 him to take each get their own branch off `main` and a pull request.
+
+## Version numbers
+
+The window says **RB Cosmo Remix 1.0 (RofLoxBox 0.43.0)**:
+
+- **1.0 = my version.** Only changes when I say so: a fix makes it 1.1, a
+  new feature 2.0. It's in `packaging/cosmo-remix/VERSION`.
+- **0.43.0 = roflox's version** my copy is built on (his latest release I
+  have). It goes up by itself when his updates are pulled in.
+- Only the app from `scripts/build-cosmo-remix.sh --install` shows this.
+  RofLoxBox's own update check may say it's out of date: ignore it, his
+  updates come in when we pull them.
 
 ## Version 1
 
 - [ ] **Auto cue rules** (branch `auto-cue-rules`). Rules that set hot cues
       and memory cues from a track's sections. Built and working in the test
-      app; **PR drafted in `PR-DRAFT.md`, not pushed: push only when I'm
-      fully happy with it.**
+      app; **PR open: roflox/RofLoxBox#1 (one commit, with Suggest rules
+      in it).**
       - My rules = **Example rules**: B/C 16 bars before the 1st/2nd drop,
         D on the 1st drop; memory cues on every drop, every 16 bars around
         it (32 inside), and 16 bars before the last drop ends.
@@ -22,12 +34,18 @@ him to take each get their own branch off `main` and a pull request.
 
 ## Later (ideas, not started)
 
+- ✅ Done Dec 11 (… menu, or right-click a playlist). **"Suggest rules from my cues"** (idea Dec 11): a button in Auto cues that
+  looks at how my library is already cued (hot cues per pad, memory cue
+  spacing) against each track's sections, and offers the best-matching rules
+  with how often each fits ("B: 16 bars before the 1st drop, 62% of your
+  songs"). One click to use them. Same as what we did by hand on Dec 10,
+  built in. Good second PR for roflox.
 - **Toggle: name auto memory cues or not** (idea Dec 10). Names like
   "Drop", "Drop +16" are how re-cue tells auto cues from hand-set ones, so
   with names off it would need another marker (or always use "Also memory
   cues set by hand"). Could go in the auto cue PR or a follow-up.
-- **Rename my version "RofLoxBox Cosmo Remix"** (window title, app name).
-  Only on `billy`, never in the feature branches sent to roflox.
+- ✅ Done Dec 11, as "RB Cosmo Remix". **Rename my version** (window title, app name).
+  Only on `cosmo-remix`, never in the feature branches sent to roflox.
 
 - **Fold in dj-library-tool** (the pruning app in
   `../dj-library-tool`)? Keep them separate apps for now; maybe merge
@@ -36,6 +54,9 @@ him to take each get their own branch off `main` and a pull request.
   it's needed: OBS (or Twitch's own tools) already streams any app's audio,
   and RofLoxBox already records mixes. Only build it if that setup is a
   real pain.
+- **Private features** (Dec 11): some of my features live only on a
+  branch on my Mac (`stream`), never pushed. Their notes are kept off
+  GitHub too, so this file doesn't list them.
 
 ## Lessons
 
