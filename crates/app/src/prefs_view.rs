@@ -191,10 +191,10 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
                 ui,
                 "Only tracks added to the library while this is on, and only if they aren't \
                  cued yet (no memory cues, nothing on the rules' pads). Tracks you already have \
-                 are never changed by themselves: right-click them → Set auto cues, or Re-cue by \
+                 are never changed by themselves: right-click them > Set auto cues, or Re-cue by \
                  rules. Sections aren't always right, so check the cues. Rules for the same \
                  pad: the first that finds its section wins. To start from how your tracks \
-                 are cued already: the collection's … menu → Suggest auto cue rules from my cues.",
+                 are cued already: the collection's … menu > Suggest auto cue rules from my cues.",
             );
         });
         auto_cue_rules(ui, &mut p.auto_cues.rules);

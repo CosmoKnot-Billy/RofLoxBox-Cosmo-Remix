@@ -630,12 +630,12 @@ impl RofLoxBoxApp {
                 if list.is_empty() {
                     ui.label(
                         "No rule fits enough of your cues (a quarter of a pad's cues at least). \
-                         Set rules in Preferences → Analysis → Auto cues.",
+                         Set rules in Preferences > Analysis > Auto cues.",
                     );
                 } else {
                     ui.label(
                         "From how your tracks are cued by hand (auto cues left out). Tick the \
-                         ones to use: they replace the rules in Preferences → Analysis → Auto \
+                         ones to use: they replace the rules in Preferences > Analysis > Auto \
                          cues. Sections aren't always right, so no rule fits every track.",
                     );
                     ui.add_space(6.0);
@@ -669,7 +669,7 @@ impl RofLoxBoxApp {
             let rules: Vec<_> =
                 list.iter().filter(|(tick, _)| *tick).flat_map(|(_, s)| s.rules.clone()).collect();
             self.status = Some(format!(
-                "Auto cue rules: {} set from your cues (Preferences → Analysis → Auto cues)",
+                "Auto cue rules: {} set from your cues (Preferences > Analysis > Auto cues)",
                 rules.len()
             ));
             self.config.prefs.auto_cues.rules = rules;
@@ -2936,7 +2936,7 @@ impl RofLoxBoxApp {
                             .button(format!("Set auto cues{many}"))
                             .on_hover_text(
                                 "Fill empty hot cue pads and add memory cues by your rules \
-                                 (Preferences → Analysis → Auto cues)",
+                                 (Preferences > Analysis > Auto cues)",
                             )
                             .clicked()
                         {
