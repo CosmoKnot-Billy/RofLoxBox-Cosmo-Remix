@@ -83,6 +83,10 @@ pub struct CollectionView {
     /// Tracks added to the collection this session: the only ones auto cue
     /// rules run on by themselves (not the once-a-session sections pass).
     auto_cue_new: std::collections::HashSet<u32>,
+    /// Suggest auto cue rules: worked out in the background, then shown
+    /// with a tick each.
+    suggesting: Option<std::sync::mpsc::Receiver<Vec<crate::auto_cues::Suggestion>>>,
+    suggested: Option<Vec<(bool, crate::auto_cues::Suggestion)>>,
     /// How many tracks that pass started with (for its progress).
     sections_total: usize,
     /// Files dropped on a playlist that go into it once the scan reading
@@ -573,6 +577,112 @@ impl RofLoxBoxApp {
             before.len()
         ));
         self.auto_cue_undo = (!before.is_empty()).then_some(before);
+    }
+
+    /// Works out auto cue rules from how the tracks (all, or one
+    /// playlist's) are cued by hand, in the background (a second or two for
+    /// thousands of tracks).
+    fn suggest_rules(&mut self, playlist: Option<u32>) {
+        if self.collection_view.suggesting.is_some() {
+            return;
+        }
+        let only: Option<std::collections::HashSet<u32>> = playlist
+            .and_then(|id| self.collection.node(id))
+            .map(|n| n.tracks.iter().copied().collect());
+        let tracks: Vec<_> = self
+            .collection
+            .tracks
+            .iter()
+            .filter(|t| only.as_ref().is_none_or(|ids| ids.contains(&t.id)))
+            .map(|t| (t.clone(), t.beats(t.duration.max(1.0) + 1.0)))
+            .collect();
+        let limit = self.config.prefs.memory_points_limit;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::auto_cues::suggest(&tracks, limit));
+        });
+        self.collection_view.suggesting = Some(rx);
+        self.status = Some("Looking at how your tracks are cued…".into());
+    }
+
+    /// The suggested rules, once worked out: tick the ones to use.
+    fn suggested_rules_window(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.collection_view.suggesting {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.collection_view.suggested = Some(list.into_iter().map(|s| (true, s)).collect());
+                    self.collection_view.suggesting = None;
+                    self.status = Some("Auto cue rules suggested from your cues".into());
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => self.collection_view.suggesting = None,
+            }
+        }
+        let Some(list) = self.collection_view.suggested.as_mut() else { return };
+        let (mut use_them, mut close) = (false, false);
+        let words = |rules: &[crate::auto_cues::Rule]| {
+            rules.iter().map(crate::auto_cues::describe).collect::<Vec<_>>().join("  +  ")
+        };
+        egui::Window::new("Suggested auto cue rules")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                if list.is_empty() {
+                    ui.label(
+                        "No rule fits enough of your cues (a quarter of a pad's cues at least). \
+                         Set rules in Preferences > Analysis > Auto cues.",
+                    );
+                } else {
+                    ui.label(
+                        "From how your tracks are cued by hand (auto cues left out). Tick the \
+                         ones to use: they replace the rules in Preferences > Analysis > Auto \
+                         cues. Sections aren't always right, so no rule fits every track.",
+                    );
+                    ui.add_space(6.0);
+                }
+                for (tick, s) in list.iter_mut() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(tick, words(&s.rules));
+                        ui.weak(format!("fits {} of {} ({}%)", s.fits, s.of, 100 * s.fits / s.of.max(1)));
+                    });
+                    let mut swap = false;
+                    if let Some((other, fits)) = &s.runner_up {
+                        ui.horizontal(|ui| {
+                            ui.add_space(24.0);
+                            ui.weak(format!("or: {} ({fits})", words(other)));
+                            swap = ui.small_button("Use this wording").clicked();
+                        });
+                    }
+                    if swap && let Some((rules, fits)) = s.runner_up.take() {
+                        let old = (std::mem::replace(&mut s.rules, rules), std::mem::replace(&mut s.fits, fits));
+                        s.runner_up = Some(old);
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let any = list.iter().any(|(tick, _)| *tick);
+                    use_them = ui.add_enabled(any, egui::Button::new("Use the ticked rules")).clicked();
+                    close = ui.button("Close").clicked();
+                });
+            });
+        if use_them {
+            let rules: Vec<_> =
+                list.iter().filter(|(tick, _)| *tick).flat_map(|(_, s)| s.rules.clone()).collect();
+            self.status = Some(format!(
+                "Auto cue rules: {} set from your cues (Preferences > Analysis > Auto cues)",
+                rules.len()
+            ));
+            self.config.prefs.auto_cues.rules = rules;
+            self.config.save();
+        }
+        if use_them || close {
+            self.collection_view.suggested = None;
+        }
     }
 
     pub(super) fn undo_auto_cues(&mut self) {
@@ -1294,6 +1404,7 @@ impl RofLoxBoxApp {
     /// Merges a finished scan or import and saves. Call every frame.
     pub(super) fn poll_collection(&mut self, ctx: &egui::Context) {
         self.poll_analysis(ctx);
+        self.suggested_rules_window(ctx);
         self.analyze_added();
         self.poll_library_made();
         self.watch_rekordbox(ctx);
@@ -1518,6 +1629,17 @@ impl RofLoxBoxApp {
             {
                 self.restore_cues(&file);
             }
+        }
+        if ui
+            .button("Suggest auto cue rules from my cues")
+            .on_hover_text(
+                "Looks at how your tracks are cued by hand and offers auto cue rules that fit \
+                 most of them",
+            )
+            .clicked()
+        {
+            ui.close();
+            self.suggest_rules(None);
         }
         // Serato's libraries found here (the Music folder's, each drive's),
         // or one picked.
@@ -2441,6 +2563,17 @@ impl RofLoxBoxApp {
                                 .pick_folder();
                         }
                     });
+                    if ui
+                        .button("Suggest auto cue rules from this playlist")
+                        .on_hover_text(
+                            "Offers auto cue rules that fit how this playlist's tracks are cued \
+                             by hand",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.suggest_rules(Some(id));
+                    }
                     ui.separator();
                 }
                 if kind == NodeKind::Folder {
@@ -2819,7 +2952,7 @@ impl RofLoxBoxApp {
                             .button(format!("Set auto cues{many}"))
                             .on_hover_text(
                                 "Fill empty hot cue pads and add memory cues by your rules \
-                                 (Preferences → Analysis → Auto cues)",
+                                 (Preferences > Analysis > Auto cues)",
                             )
                             .clicked()
                         {

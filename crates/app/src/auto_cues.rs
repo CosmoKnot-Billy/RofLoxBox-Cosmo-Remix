@@ -385,10 +385,6 @@ pub fn track_sections(track: &Track) -> Vec<(f64, String)> {
     list
 }
 
-/// Takes off what the rules set before, so they can set it again: the hot
-/// cues on pads the rules use, and (when a rule sets memory cues) memory
-/// cues named as auto cues are ("Drop", "Build-up 2", "Drop -16"). Other
-/// pads, memory cues and loops stay.
 /// Every track's cues at one moment, by file: a backup to restore from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CueBackup {
@@ -428,7 +424,10 @@ pub fn uncued(rules: &[Rule], track: &Track) -> bool {
     })
 }
 
-/// With `hand_set`, memory cues set by hand go too (loops always stay).
+/// Takes off what the rules set before, so they can set it again: the hot
+/// cues on pads the rules use, and (when a rule sets memory cues) memory
+/// cues named as auto cues are ("Drop", "Build-up 2", "Drop -16"). Other
+/// pads, memory cues and loops stay. With `hand_set`, memory cues set by hand go too (loops always stay).
 pub fn clear_for_recue(rules: &[Rule], track: &mut Track, hand_set: bool) {
     let memory = rules.iter().any(|r| r.target == Target::Memory);
     track.cues.retain(|c| match c.kind {
@@ -494,6 +493,209 @@ pub fn apply(rules: &[Rule], track: &mut Track, beats: &[(f64, u16)], memory_lim
         added += 1;
     }
     added
+}
+
+/// A rule in words, as the rules editor reads ("Hot cue B: 16 bars before
+/// the end of the 1st Build-up").
+pub fn describe(r: &Rule) -> String {
+    let place = match (r.bars, r.from_end) {
+        (0, false) => "at the start of".to_string(),
+        (0, true) => "at the end of".to_string(),
+        (b, end) => format!(
+            "{} bars {} {}",
+            b.unsigned_abs(),
+            if b < 0 { "before" } else { "after" },
+            if end { "the end of" } else { "the start of" }
+        ),
+    };
+    let which = match r.which {
+        Which::Every | Which::EveryBars(_) => r.which.label(),
+        _ => format!("the {}", r.which.label()),
+    };
+    let mut text = format!("{}: {place} {which} {}", r.target.label(), r.section);
+    if let Some(n) = r.repeat {
+        text += &format!(", + every {n} bars around it");
+    }
+    match r.inside {
+        Some(0) => text += ", nothing inside it",
+        Some(n) => text += &format!(", every {n} bars inside it"),
+        None => {}
+    }
+    text
+}
+
+/// Rules that fit how tracks were already cued by hand: for each hot cue
+/// pad, and for memory cues. Cues auto cues named are left out (they'd only
+/// teach it its own rules back).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Suggestion {
+    pub rules: Vec<Rule>,
+    /// How many hand-set cues they land on, of how many.
+    pub fits: usize,
+    pub of: usize,
+    /// Another wording that fits almost as often (often the same point).
+    pub runner_up: Option<(Vec<Rule>, usize)>,
+}
+
+/// Suggestions from `tracks` (each with its beats), hot cue pads first. A
+/// pad without a rule fitting at least a quarter of its cues gets none.
+pub fn suggest(tracks: &[(Track, Vec<(f64, u16)>)], memory_limit: u32) -> Vec<Suggestion> {
+    let rule = |target, section: &str, which, bars, from_end| Rule {
+        target,
+        section: section.into(),
+        which,
+        bars,
+        from_end,
+        repeat: None,
+        inside: None,
+    };
+    let sectioned: Vec<_> = tracks
+        .iter()
+        .filter(|(_, beats)| beats.len() > 1)
+        .map(|(t, beats)| {
+            let tolerance = 0.5 * (beats[1].0 - beats[0].0); // half a beat
+            (t, beats.as_slice(), track_sections(t), tolerance)
+        })
+        .filter(|s| !s.2.is_empty())
+        .collect();
+    let by_hand = |c: &&Cue| !is_auto_name(&c.name);
+    let mut out = Vec::new();
+
+    // Hot cues: every simple rule, simplest first (so a tie keeps the
+    // plainest wording), tried on every track once.
+    let mut candidates = Vec::new();
+    for from_end in [false, true] {
+        for bars in [0, -16, 16, -8, 8, -32, 32, -4, 4, -24, 24] {
+            for kind in crate::sections::CHOICES.iter().map(|k| k.name()) {
+                for which in [Which::Nth(1), Which::Nth(2), Which::Nth(3), Which::Last] {
+                    candidates.push(rule(Target::Hot(0), &kind, which, bars, from_end));
+                }
+            }
+        }
+    }
+    let lands: Vec<Vec<Option<f64>>> = candidates
+        .iter()
+        .map(|c| {
+            sectioned
+                .iter()
+                .map(|(t, beats, sections, _)| {
+                    plan(std::slice::from_ref(c), sections, beats, t.duration)
+                        .first()
+                        .map(|p| p.seconds)
+                })
+                .collect()
+        })
+        .collect();
+    for pad in 0..HOT_CUES as u8 {
+        // (track, where the pad's hand-set cue is).
+        let cued: Vec<(usize, f64)> = sectioned
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (t, ..))| {
+                t.cues
+                    .iter()
+                    .filter(by_hand)
+                    .find(|c| c.kind == CueKind::Hot(pad))
+                    .map(|c| (i, c.start))
+            })
+            .collect();
+        let mut scored: Vec<(usize, usize)> = lands
+            .iter()
+            .enumerate()
+            .map(|(c, land)| {
+                let fits = cued
+                    .iter()
+                    .filter(|&&(i, at)| land[i].is_some_and(|l| (l - at).abs() <= sectioned[i].3))
+                    .count();
+                (c, fits)
+            })
+            .collect();
+        // Most fits first; the order above breaks ties.
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let Some(&(best, fits)) = scored.first().filter(|s| s.1 >= 3 && s.1 * 4 >= cued.len()) else {
+            continue;
+        };
+        let target = |c: usize| Rule { target: Target::Hot(pad), ..candidates[c].clone() };
+        out.push(Suggestion {
+            rules: vec![target(best)],
+            fits,
+            of: cued.len(),
+            runner_up: scored.get(1).filter(|s| s.1 * 10 >= fits * 9).map(|&(c, f)| (vec![target(c)], f)),
+        });
+    }
+
+    // Memory cues: whole sets, scored by applying them (the limit, which
+    // cues it keeps first) where the track's hand-set memory cues were.
+    let memory = |section: &str, which, repeat, inside, from_end| Rule {
+        repeat,
+        inside,
+        ..rule(Target::Memory, section, which, 0, from_end)
+    };
+    let end = Rule { bars: -16, ..rule(Target::Memory, "Drop", Which::Last, 0, true) };
+    let drops = |inside| memory("Drop", Which::Every, Some(16), inside, false);
+    let sets: Vec<Vec<Rule>> = vec![
+        vec![memory(ANY_SECTION, Which::EveryBars(16), None, None, false)],
+        vec![memory(ANY_SECTION, Which::Nth(1), Some(16), None, false)],
+        vec![drops(None)],
+        vec![drops(Some(32))],
+        vec![drops(Some(0))],
+        vec![memory("Drop", Which::Every, Some(16), None, true)],
+        vec![drops(None), end.clone()],
+        vec![drops(Some(32)), end.clone()],
+        vec![drops(Some(0)), end],
+    ];
+    // Hand-set memory cues (loops aside), per track.
+    let hand: Vec<Vec<f64>> = sectioned
+        .iter()
+        .map(|(t, ..)| {
+            let mine = t.cues.iter().filter(by_hand);
+            mine.filter(|c| c.kind == CueKind::Memory && c.end.is_none()).map(|c| c.start).collect()
+        })
+        .collect();
+    let of: usize = hand.iter().map(Vec::len).sum();
+    if of > 0 {
+        let mut scored: Vec<(usize, usize, usize)> = sets
+            .iter()
+            .enumerate()
+            .map(|(s, set)| {
+                let (mut fits, mut set_cues) = (0, 0);
+                for ((t, beats, _, tolerance), mine) in sectioned.iter().zip(&hand) {
+                    if mine.is_empty() {
+                        continue;
+                    }
+                    let mut copy = (*t).clone();
+                    copy.cues.retain(|c| c.kind != CueKind::Memory || c.end.is_some());
+                    apply(set, &mut copy, beats, memory_limit);
+                    let set_at: Vec<f64> = copy
+                        .cues
+                        .iter()
+                        .filter(|c| c.kind == CueKind::Memory && c.end.is_none())
+                        .map(|c| c.start)
+                        .collect();
+                    set_cues += set_at.len();
+                    fits += mine.iter().filter(|m| set_at.iter().any(|a| (a - *m).abs() <= *tolerance)).count();
+                }
+                (s, fits, set_cues)
+            })
+            .collect();
+        // Fits the hand-set cues best, counting cues set where there were
+        // none against it (F1).
+        let score = |&(_, fits, set_cues): &(usize, usize, usize)| 2 * fits * 1000 / (of + set_cues).max(1);
+        scored.sort_by(|a, b| score(b).cmp(&score(a)).then(a.0.cmp(&b.0)));
+        let (best, fits, _) = scored[0];
+        if fits >= 3 && fits * 4 >= of {
+            out.push(Suggestion {
+                rules: sets[best].clone(),
+                fits,
+                of,
+                runner_up: scored
+                    .get(1)
+                    .filter(|s| score(s) * 10 >= score(&scored[0]) * 9)
+                    .map(|s| (sets[s.0].clone(), s.1)),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -878,6 +1080,86 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&backup).unwrap()).unwrap();
         assert_eq!(read.cues_for(&t.path), Some(&t.cues));
         assert_eq!(read.cues_for(std::path::Path::new("/music/b.mp3")), None);
+    }
+
+    #[test]
+    fn suggests_what_most_tracks_were_cued_like() {
+        // B on the 1st drop (32 s) on 8 of 10 tracks; C nowhere in particular.
+        let tracks: Vec<(Track, Vec<(f64, u16)>)> = (0..10)
+            .map(|i| {
+                let mut t = track();
+                let b = if i < 8 { 32.0 } else { 77.25 };
+                let c = 5.25 + f64::from(i) * 13.7;
+                t.cues = vec![
+                    Cue { kind: CueKind::Hot(1), ..t_cue(b) },
+                    Cue { kind: CueKind::Hot(2), ..t_cue(c) },
+                    // Auto cues aren't learnt from.
+                    Cue { kind: CueKind::Hot(3), name: "Drop".into(), ..t_cue(32.0) },
+                ];
+                (t, beats())
+            })
+            .collect();
+        let s = suggest(&tracks, 10);
+        let b = s.iter().find(|s| s.rules[0].target == Target::Hot(1)).unwrap();
+        assert_eq!((b.fits, b.of), (8, 10));
+        assert_eq!(b.rules[0], rule(Target::Hot(1), "Drop", Which::Nth(1), 0));
+        assert!(!s.iter().any(|s| s.rules[0].target == Target::Hot(2)), "{s:?}");
+        assert!(!s.iter().any(|s| s.rules[0].target == Target::Hot(3)), "{s:?}");
+    }
+
+    #[test]
+    fn rules_read_as_in_the_editor() {
+        let mut r = rule(Target::Hot(1), "Drop", Which::Nth(1), -16);
+        assert_eq!(describe(&r), "Hot cue B: 16 bars before the start of the 1st Drop");
+        r.from_end = true;
+        r.which = Which::Last;
+        assert_eq!(describe(&r), "Hot cue B: 16 bars before the end of the last Drop");
+    }
+
+    #[test]
+    fn suggests_memory_cues_counted_from_the_drop() {
+        // Memory cues on each drop and every 16 bars (32 s) around it.
+        let tracks: Vec<(Track, Vec<(f64, u16)>)> = (0..6)
+            .map(|_| {
+                let mut t = track();
+                t.cues = [0.0, 32.0, 64.0, 96.0, 128.0, 160.0, 192.0].map(t_cue).to_vec();
+                (t, beats())
+            })
+            .collect();
+        let s = suggest(&tracks, 10);
+        let m = s.iter().find(|s| s.rules[0].target == Target::Memory).unwrap();
+        assert_eq!((m.fits, m.of), (42, 42), "{m:?}");
+    }
+
+    /// On a real library: `ROFLOXBOX_DATA_DIR=<a copy> cargo test --release
+    /// -p rofloxbox-app real_library_suggestions -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_library_suggestions() {
+        let started = std::time::Instant::now();
+        let collection =
+            rofloxbox_library::Collection::open(&rofloxbox_library::collection_path()).unwrap();
+        let tracks: Vec<(Track, Vec<(f64, u16)>)> = collection
+            .tracks
+            .iter()
+            .map(|t| (t.clone(), t.beats(t.duration.max(1.0) + 1.0)))
+            .collect();
+        let loaded = started.elapsed();
+        let s = suggest(&tracks, 10);
+        println!("{} tracks, loaded in {loaded:?}, suggested in {:?}", tracks.len(), started.elapsed() - loaded);
+        for s in &s {
+            let show = |rules: &[Rule]| {
+                rules
+                    .iter()
+                    .map(|r| format!("{} | bars {} | end {} | {} | {} | repeat {:?} inside {:?}", r.target.label(), r.bars, r.from_end, r.which.label(), r.section, r.repeat, r.inside))
+                    .collect::<Vec<_>>()
+                    .join("  +  ")
+            };
+            println!("{}  →  {}/{} ({}%)", show(&s.rules), s.fits, s.of, 100 * s.fits / s.of.max(1));
+            if let Some((r, f)) = &s.runner_up {
+                println!("      or {}  →  {f}", show(r));
+            }
+        }
     }
 
     #[test]

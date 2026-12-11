@@ -191,9 +191,10 @@ pub fn analysis_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
                 ui,
                 "Only tracks added to the library while this is on, and only if they aren't \
                  cued yet (no memory cues, nothing on the rules' pads). Tracks you already have \
-                 are never changed by themselves: right-click them → Set auto cues, or Re-cue by \
+                 are never changed by themselves: right-click them > Set auto cues, or Re-cue by \
                  rules. Sections aren't always right, so check the cues. Rules for the same \
-                 pad: the first that finds its section wins.",
+                 pad: the first that finds its section wins. To start from how your tracks \
+                 are cued already: the collection's … menu > Suggest auto cue rules from my cues.",
             );
         });
         auto_cue_rules(ui, &mut p.auto_cues.rules);
@@ -448,6 +449,8 @@ fn auto_cue_rules(ui: &mut Ui, rules: &mut Vec<crate::auto_cues::Rule>) {
         Before,
         After,
         End,
+        BeforeEnd,
+        AfterEnd,
     }
     let mut delete = None;
     let mut swap = None;
@@ -479,11 +482,13 @@ fn auto_cue_rules(ui: &mut Ui, rules: &mut Vec<crate::auto_cues::Rule>) {
                     rule.which = Which::Nth(1);
                 }
                 ui.horizontal(|ui| {
-                    let mut place = match rule.bars {
-                        _ if rule.from_end => Place::End,
-                        0 => Place::At,
-                        b if b < 0 => Place::Before,
-                        _ => Place::After,
+                    let mut place = match (rule.from_end, rule.bars.signum()) {
+                        (false, 0) => Place::At,
+                        (false, -1) => Place::Before,
+                        (false, _) => Place::After,
+                        (true, 0) => Place::End,
+                        (true, -1) => Place::BeforeEnd,
+                        (true, _) => Place::AfterEnd,
                     };
                     let mut bars = rule.bars.unsigned_abs().max(1);
                     if !matches!(place, Place::At | Place::End) {
@@ -494,22 +499,31 @@ fn auto_cue_rules(ui: &mut Ui, rules: &mut Vec<crate::auto_cues::Rule>) {
                         Place::Before => "before",
                         Place::After => "after",
                         Place::End => "at the end of",
+                        Place::BeforeEnd => "before the end of",
+                        Place::AfterEnd => "after the end of",
                     };
                     egui::ComboBox::from_id_salt(("auto cue place", i))
                         .selected_text(text(place))
-                        .width(100.0)
+                        .width(130.0)
                         .show_ui(ui, |ui| {
-                            for p in [Place::At, Place::End, Place::Before, Place::After] {
+                            for p in [
+                                Place::At,
+                                Place::End,
+                                Place::Before,
+                                Place::After,
+                                Place::BeforeEnd,
+                                Place::AfterEnd,
+                            ] {
                                 ui.selectable_value(&mut place, p, text(p));
                             }
                         });
                     let bars = bars.min(256) as i32;
                     rule.bars = match place {
                         Place::At | Place::End => 0,
-                        Place::Before => -bars,
-                        Place::After => bars,
+                        Place::Before | Place::BeforeEnd => -bars,
+                        Place::After | Place::AfterEnd => bars,
                     };
-                    rule.from_end = place == Place::End;
+                    rule.from_end = matches!(place, Place::End | Place::BeforeEnd | Place::AfterEnd);
                 });
                 egui::ComboBox::from_id_salt(("auto cue which", i))
                     .selected_text(match rule.which {
