@@ -34,10 +34,32 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
         hit the 10-cue limit two-thirds of the way in.
       - Shipped defaults are empty: my rules stay in my settings.
 
+- [x] **Slim decks** (branch `slim-decks`, Dec 11). View → **Deck size**: Normal
+      (as before), **Slim**, **Super slim**. Only changes how the decks and
+      mixer are drawn; saved layouts are untouched. Made for more library room.
+      - Deck: overview, one line of title + numbers, hot cues (Slim: a
+        rekordbox-style A-H list; Super slim: chips), CUE/play, a small BPM
+        ring by the mixer (right-click: range, -/+, RESET), toggles on one line.
+      - Mixer: one thin column of 4 labelled knobs + fader per channel, the
+        FILT knob under the fader next to CUE, small master/phones knobs
+        (no master meters). Normal mixer unchanged.
+      - No scrollbar on a slim deck. Not in slim: loop/sampler/Pad FX pads
+        (switch back to Normal for them).
+      - Open: right deck can clip on a narrow window; Super slim mixer is
+        taller than its decks; dead space elsewhere (see Later).
+      - Test the speed with a release build; a debug build feels laggy.
+
 ## Later (ideas, not started)
 
 - **One-click update on Windows and Linux** (the Mac has it from 0.2). They
   still open the download page; needs a machine to test on.
+- **Dead space in the UI** (Billy, Dec 11): his main problem with the UI. Next focus after the slim modes: go through every panel and remove or fill empty areas.
+- **UI choice: "RB-style" or "Cosmo Remix" layout** (idea Dec 11). A setting to
+  pick the original rekordbox-like UI or a new Cosmo Remix UI. Mockups A/B/C
+  are in `docs/mockups/ui-options.html` (library 55%+ of the window).
+  Plus a better zoomed waveform (3 smooth layers low/mid/high, beat ticks,
+  bar numbers). Next step: pick a layout, test the waveform on my real tracks.
+
 - ✅ Done Dec 11 (… menu, or right-click a playlist). **"Suggest rules from my cues"** (idea Dec 11): a button in Auto cues that
   looks at how my library is already cued (hot cues per pad, memory cue
   spacing) against each track's sections, and offers the best-matching rules

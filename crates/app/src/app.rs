@@ -78,6 +78,8 @@ const WARN: Color32 = Color32::from_rgb(255, 120, 90);
 /// Mixer sizes: a channel strip's narrowest width, the gap between strips,
 /// and the master/phones column with its gap.
 const MIXER_STRIP: f32 = 50.0;
+/// A channel strip in the slim deck sizes: two columns of knobs and the fader beside them.
+const MIXER_STRIP_SLIM: f32 = 104.0;
 const MIXER_SPACING: f32 = 4.0;
 const MIXER_MASTER: f32 = 70.0;
 /// The parts in the master/phones column.
@@ -501,6 +503,12 @@ impl RofLoxBoxApp {
         }
         if app.config.prefs.rekordbox_at_start {
             app.rekordbox_at_start();
+        }
+        // Test aid: ROFLOXBOX_DECK_SIZE=slim|super.
+        match std::env::var("ROFLOXBOX_DECK_SIZE").as_deref() {
+            Ok("slim") => app.config.prefs.deck_size = crate::config::DeckSize::Slim,
+            Ok("super") => app.config.prefs.deck_size = crate::config::DeckSize::SuperSlim,
+            _ => {}
         }
         // Test aid: start with the log open.
         app.status_bar.log_open = std::env::var_os("ROFLOXBOX_SHOW_LOG").is_some();
@@ -1937,9 +1945,26 @@ impl eframe::App for RofLoxBoxApp {
             if self.config.library_detached && !fullscreen {
                 self.library_window(ctx);
             } else {
-                egui::TopBottomPanel::bottom("library")
+                // Slim decks hand the room to the library (a panel id per size, so
+                // the new height applies when the size changes).
+                let deck_size = self.config.prefs.deck_size;
+                // What is left under the waveforms, FX and bar, less what the
+                // decks need (about, in points).
+                let left = ctx.available_rect().height();
+                let (id, decks) = match deck_size {
+                    crate::config::DeckSize::Normal => ("library", 0.0),
+                    crate::config::DeckSize::Slim => ("library_slim", 235.0),
+                    crate::config::DeckSize::SuperSlim => ("library_super_slim", 235.0),
+                };
+                egui::TopBottomPanel::bottom(id)
                     .resizable(true)
-                    .default_height(if self.config.four_decks { 200.0 } else { 300.0 })
+                    .default_height(if decks > 0.0 {
+                        (left - decks).max(220.0)
+                    } else if self.config.four_decks {
+                        200.0
+                    } else {
+                        300.0
+                    })
                     .show(ctx, |ui| self.library_ui(ui, ctx));
             }
             self.reveal_playlist = false;
@@ -2340,6 +2365,13 @@ impl RofLoxBoxApp {
             self.config.show_library,
             self.config.show_fx,
         );
+        ui.label(RichText::new("Deck size").small().weak());
+        for size in crate::config::DeckSize::ALL {
+            if ui.radio_value(&mut self.config.prefs.deck_size, size, size.label()).changed() {
+                self.config.save();
+            }
+        }
+        ui.separator();
         ui.label(RichText::new("Waveforms").small().weak());
         ui.radio_value(
             &mut self.config.vertical_waveforms,
@@ -2840,7 +2872,8 @@ impl RofLoxBoxApp {
         let hidden = &self.config.hidden_mixer_parts;
         let show = |part: P| !hidden.contains(&part);
         let channels = if self.config.four_decks { 4.0 } else { 2.0 };
-        let strips = channels * MIXER_STRIP + (channels - 1.0) * MIXER_SPACING;
+        let strip = if self.config.prefs.deck_size == crate::config::DeckSize::Normal { MIXER_STRIP } else { MIXER_STRIP_SLIM };
+        let strips = channels * strip + (channels - 1.0) * MIXER_SPACING;
         let master = if MIXER_MASTER_PARTS.iter().any(|&p| show(p)) {
             MIXER_MASTER + MIXER_SPACING
         } else {
@@ -2857,7 +2890,9 @@ impl RofLoxBoxApp {
         let compact = decks.len() > 1;
         ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
-            ScrollArea::vertical().id_salt(("decks", decks[0])).show(ui, |ui| {
+            // A slim deck is short enough to need no scrolling (no bar, and the wheel passes on).
+            let slim = self.config.prefs.deck_size != crate::config::DeckSize::Normal && decks.len() == 1;
+            let mut draw = |ui: &mut Ui| {
                 // Never wider than the column (a scroll area keeps the
                 // widest its contents ever were).
                 ui.set_max_width(width);
@@ -2894,7 +2929,14 @@ impl RofLoxBoxApp {
                         ui.separator();
                     }
                 }
-            });
+            };
+            let area = ScrollArea::vertical().id_salt(("decks", decks[0]));
+            let area = if slim {
+                area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).enable_scrolling(false)
+            } else {
+                area
+            };
+            area.show(ui, draw);
         });
     }
 
@@ -2927,8 +2969,10 @@ impl RofLoxBoxApp {
         // window is short so the fader and crossfader still fit.
         let knobs = [P::Trim, P::High, P::Mid, P::Low, P::Filter].into_iter().filter(|&p| show(p));
         let knobs = knobs.count() as f32;
+        let compact = self.config.prefs.deck_size != crate::config::DeckSize::Normal;
         let room = ui.available_height() - 125.0 - 90.0;
-        let channel_knob = (room / knobs.max(1.0) - 16.0).clamp(16.0, 24.0);
+        let channel_knob =
+            if compact { 12.0 } else { (room / knobs.max(1.0) - 16.0).clamp(16.0, 24.0) };
         const KNOB: f32 = 24.0;
         const ORDERS: [[usize; 4]; 2] = [[1, 2, 3, 4], [3, 1, 2, 4]];
         let channels = self.mixer_channels();
@@ -2939,8 +2983,11 @@ impl RofLoxBoxApp {
         let mut strips = Vec::new();
         let Some(engine) = self.engine.as_mut() else { return };
         // Faders take whatever height the knobs, buttons and crossfader leave.
-        let fader_height =
-            (ui.available_height() - knobs * (channel_knob + 16.0) - 125.0).clamp(60.0, 180.0);
+        let fader_height = if compact {
+            84.0
+        } else {
+            (ui.available_height() - knobs * (channel_knob + 16.0) - 125.0).clamp(60.0, 180.0)
+        };
         let panel = egui::Frame::new()
             .fill(if ui.visuals().dark_mode {
                 Color32::from_rgb(22, 22, 25)
@@ -2980,7 +3027,7 @@ impl RofLoxBoxApp {
                     let count = channels.len() as f32;
                     let strip = ((ui.available_width() - master - (count - 1.0) * MIXER_SPACING)
                         / count)
-                        .max(MIXER_STRIP);
+                        .max(if compact { MIXER_STRIP_SLIM } else { MIXER_STRIP });
                     for &index in &channels {
                         let deck = &mut self.decks[index];
                         let column = ui.vertical(|ui| {
@@ -2992,10 +3039,11 @@ impl RofLoxBoxApp {
                                         .color(DECK_COLORS[index]),
                                 );
                                 let mut changed = false;
+                                let knobs_part = |ui: &mut Ui, deck: &mut crate::deck::Deck, changed: &mut bool| {
                                 let [low, mid, high] = &mut deck.eq;
                                 // One column per channel, top to bottom, like a DJ mixer.
                                 if show(P::Trim) {
-                                    changed |= knob(
+                                    *changed |= knob(
                                         ui,
                                         &mut deck.trim,
                                         0.0..=1.0,
@@ -3024,7 +3072,7 @@ impl RofLoxBoxApp {
                                 };
                                 for (part, value, label) in knobs {
                                     if show(part) {
-                                        changed |= knob(
+                                        *changed |= knob(
                                             ui,
                                             value,
                                             0.0..=1.0,
@@ -3036,8 +3084,23 @@ impl RofLoxBoxApp {
                                         .changed();
                                     }
                                 }
-                                if show(P::Filter) {
-                                    changed |= knob(
+                                let mut bottom = |ui: &mut Ui| {
+                                let cue_fill = if deck.headphone_cue {
+                                    CUE_COLOR
+                                } else {
+                                    ui.visuals().widgets.inactive.bg_fill
+                                };
+                                let cue = egui::Button::new(RichText::new("CUE").small().strong())
+                                    .fill(cue_fill)
+                                    .min_size(vec2(if compact { 22.0 } else { 44.0 }, 18.0));
+                                if show(P::ChannelCue)
+                                    && ui.add(cue).on_hover_text("Headphone cue").clicked()
+                                {
+                                    deck.headphone_cue = !deck.headphone_cue;
+                                    *changed = true;
+                                }
+                                if show(P::Filter) && !compact {
+                                    *changed |= knob(
                                         ui,
                                         &mut deck.filter,
                                         -1.0..=1.0,
@@ -3048,26 +3111,16 @@ impl RofLoxBoxApp {
                                     )
                                     .changed();
                                 }
-                                let cue_fill = if deck.headphone_cue {
-                                    CUE_COLOR
-                                } else {
-                                    ui.visuals().widgets.inactive.bg_fill
                                 };
-                                let cue = egui::Button::new(RichText::new("CUE").small().strong())
-                                    .fill(cue_fill)
-                                    .min_size(vec2(44.0, 18.0));
-                                if show(P::ChannelCue)
-                                    && ui.add(cue).on_hover_text("Headphone cue").clicked()
-                                {
-                                    deck.headphone_cue = !deck.headphone_cue;
-                                    changed = true;
-                                }
+                                if compact { ui.horizontal(|ui| bottom(ui)); } else { bottom(ui); }
+                                };
+                                let fader_part = |ui: &mut Ui, deck: &mut crate::deck::Deck, changed: &mut bool| {
                                 if show(P::Fader) || show(P::ChannelMeter) {
                                     ui.horizontal(|ui| {
                                         ui.add_space(10.0);
                                         ui.spacing_mut().item_spacing.x = 3.0;
                                         if show(P::Fader) {
-                                            changed |=
+                                            *changed |=
                                                 fader(ui, &mut deck.volume, fader_height).changed();
                                         }
                                         if show(P::ChannelMeter) {
@@ -3092,10 +3145,38 @@ impl RofLoxBoxApp {
                                                 .clicked()
                                             {
                                                 deck.side = side;
-                                                changed = true;
+                                                *changed = true;
                                             }
                                         }
                                     });
+                                }
+                                if compact {
+                                if show(P::Filter) {
+                                    *changed |= knob(
+                                        ui,
+                                        &mut deck.filter,
+                                        -1.0..=1.0,
+                                        0.0,
+                                        "FILT",
+                                        true,
+                                        channel_knob,
+                                    )
+                                    .changed();
+                                }
+                                }
+                                };
+                                if compact {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            knobs_part(ui, deck, &mut changed);
+                                        });
+                                        ui.vertical(|ui| fader_part(ui, deck, &mut changed));
+                                    });
+                                } else {
+                                    knobs_part(ui, deck, &mut changed);
+                                    fader_part(ui, deck, &mut changed);
                                 }
                                 if changed {
                                     deck.apply_mixer(engine);
@@ -3124,25 +3205,26 @@ impl RofLoxBoxApp {
                                     0.8,
                                     "LEVEL",
                                     false,
-                                    KNOB + 4.0,
+                                    if compact { 14.0 } else { KNOB + 4.0 },
                                 )
                                 .changed()
                             {
                                 engine.send(Command::SetMasterVolume(self.master_volume));
                             }
-                            if show(P::MasterMeter) {
+                            if show(P::MasterMeter) && !compact {
                                 ui.horizontal(|ui| {
                                     ui.add_space(20.0);
                                     ui.spacing_mut().item_spacing.x = 3.0;
                                     let peak = engine.master_peak();
-                                    meter(ui, peak, vec2(7.0, fader_height));
-                                    meter(ui, peak, vec2(7.0, fader_height));
+                                    meter(ui, peak, vec2(7.0, if compact { 22.0 } else { fader_height }));
+                                    meter(ui, peak, vec2(7.0, if compact { 22.0 } else { fader_height }));
                                 });
                             }
                             if !show(P::PhonesMix) && !show(P::PhonesLevel) {
                                 return;
                             }
                             ui.label(RichText::new("PHONES").small().strong());
+                            let mut phones = |ui: &mut Ui| {
                             if engine.info().has_headphone_output() {
                                 if show(P::PhonesMix)
                                     && knob(
@@ -3150,9 +3232,9 @@ impl RofLoxBoxApp {
                                         &mut self.headphone_mix,
                                         0.0..=1.0,
                                         0.0,
-                                        "CUE/MST",
+                                        if compact { "MIX" } else { "CUE/MST" },
                                         false,
-                                        KNOB,
+                                        if compact { 14.0 } else { KNOB },
                                     )
                                     .changed()
                                 {
@@ -3166,15 +3248,17 @@ impl RofLoxBoxApp {
                                         0.8,
                                         "LEVEL",
                                         false,
-                                        KNOB,
+                                        if compact { 14.0 } else { KNOB },
                                     )
                                     .changed()
                                 {
                                     engine.send(Command::SetHeadphoneVolume(self.headphone_volume));
                                 }
                             } else {
-                                ui.label(RichText::new("needs a 4-channel output").small().weak());
+                                ui.label(RichText::new(if compact { "no phones out" } else { "needs a 4-channel output" }).small().weak());
                             }
+                            };
+                            phones(ui);
                         });
                     });
                 });

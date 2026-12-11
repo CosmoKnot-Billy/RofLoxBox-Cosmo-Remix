@@ -1,0 +1,113 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cosmo Remix UI mockups</title>
+<style>
+:root{--bg:#0c0d10;--p1:#13151a;--p2:#181b21;--ln:#252932;--tx:#e9ebef;--mu:#8b93a1;--dm:#5b6270;--a:#38c8ff;--b:#ff4fa3;--sel:#1e3a5f;--ok:#4be38a}
+*{box-sizing:border-box;margin:0}
+body{background:#050506;color:var(--tx);font:12px/1.3 -apple-system,"SF Pro Text",system-ui,sans-serif;padding:24px}
+h2{font:500 15px system-ui;margin:28px 0 8px;color:#fff}h2 small{color:var(--mu);font-weight:400;margin-left:8px}
+.frame{width:1600px;height:1000px;background:var(--bg);border:1px solid var(--ln);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;position:relative}
+.bar{height:34px;background:var(--p1);border-bottom:1px solid var(--ln);display:flex;align-items:center;gap:12px;padding:0 14px;flex:none}
+.dots{display:flex;gap:7px}.dots i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+.seg{display:flex;background:#0c0d10;border:1px solid var(--ln);border-radius:7px;padding:2px}.seg span{padding:3px 12px;border-radius:5px;color:var(--mu)}.seg .on{background:#2a2f3a;color:#fff}
+.sp{flex:1}.mu{color:var(--mu)}.dm{color:var(--dm)}
+.chip{border:1px solid var(--ln);border-radius:6px;padding:3px 9px;color:var(--mu);background:var(--p2)}
+canvas{display:block;width:100%}
+.wf{position:relative;flex:none;border-bottom:1px solid var(--ln)}
+.wf .lab{position:absolute;left:8px;top:6px;font-size:11px;color:#fff;background:#000a;padding:2px 7px;border-radius:5px}
+.deck{background:var(--p1);display:flex;flex-direction:column;gap:6px;padding:10px 12px;min-width:0}
+.deck .t{font:600 16px system-ui}.deck .ar{color:var(--mu)}
+.big{font:500 26px/1 ui-monospace,"SF Mono",monospace;letter-spacing:-.5px}
+.row{display:flex;align-items:center;gap:8px}
+.pads{display:grid;grid-template-columns:repeat(8,1fr);gap:4px}.pads i{height:26px;border-radius:5px;background:#232730;font-style:normal;display:flex;align-items:center;justify-content:center;color:var(--mu);font-size:11px}
+.btn{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid;font-weight:600}
+.lib{flex:1;display:flex;min-height:0;background:var(--bg)}
+.side{width:220px;background:var(--p1);border-right:1px solid var(--ln);padding:8px 6px;color:var(--mu);flex:none;overflow:hidden}
+.side b{display:block;font-size:10px;letter-spacing:.06em;color:var(--dm);padding:8px 8px 3px;font-weight:500;text-transform:uppercase}
+.side div{padding:4px 8px;border-radius:6px;display:flex;justify-content:space-between}.side .on{background:var(--sel);color:#fff}
+table{border-collapse:collapse;width:100%}th{position:sticky;top:0;text-align:left;font-weight:500;color:var(--dm);padding:6px 8px;border-bottom:1px solid var(--ln);background:var(--p1);font-size:11px}
+td{padding:0 8px;height:27px;border-bottom:1px solid #15171b;white-space:nowrap}
+tr.on td{background:var(--sel)}tr.ld td{color:var(--ok)}
+.key{padding:1px 6px;border-radius:4px;font-size:11px;color:#06210f;font-weight:600}
+.tbl{flex:1;overflow:hidden}
+.note{display:none;position:absolute;right:14px;bottom:12px;background:#000c;border:1px solid var(--ln);border-radius:8px;padding:8px 12px;color:var(--mu);max-width:420px;z-index:9}
+.cmp{display:grid;grid-template-columns:1fr;gap:10px;width:1600px}
+.cmp .c{background:var(--p1);border:1px solid var(--ln);border-radius:10px;padding:10px 12px}
+.cmp .c p{margin:0 0 6px;color:var(--mu)}.cmp .c p b{color:#fff;font-weight:500}
+</style></head><body>
+<h1 style="font:600 20px system-ui">RB Cosmo Remix UI mockups <small class="mu" style="font-weight:400;font-size:13px">fake data, same 1600×1000 window. Library is at least 55% of the height in all three.</small></h1>
+
+<h2>Waveform: now vs proposed <small>synthetic 174 BPM track, zoomed. Not your real tracks yet.</small></h2>
+<div class="cmp">
+ <div class="c"><p><b>Now</b> (Soft drawing): one colour per column, bars with jagged edges, no beat marks you can read at a glance</p><canvas id="w-now" height="140"></canvas></div>
+ <div class="c"><p><b>Proposed</b>: low / mid / high drawn as three smooth layers, beat ticks, bar numbers, played part dimmed, cue flags, glowing playhead</p><canvas id="w-new" height="140"></canvas></div>
+</div>
+
+<h2>A · RB-clean <small>same layout as today, tidied: one type scale, fewer boxes, pads shrink to one row so the library grows</small></h2>
+<div class="frame" id="A"></div>
+<h2>B · Mac source list <small>sidebar full height like Finder/Music, toolbar on top, library is the star</small></h2>
+<div class="frame" id="B"></div>
+<h2>C · Freeform Cosmo <small>waveforms on top, decks slimmed to a strip, pads/FX live in a drawer you open when you need them</small></h2>
+<div class="frame" id="C"></div>
+
+<script>
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+const BPM=174,SPB=60/BPM;
+function sig(t){const ph=(t/SPB)%1,beat=Math.floor(t/SPB),bar=Math.floor(beat/4),sec=Math.floor(bar/8)%2;
+ const kick=Math.exp(-5*ph),off=Math.exp(-14*Math.abs(((t/SPB+.5)%1)-.5)),snare=(beat%4==1||beat%4==3)?Math.exp(-7*ph):0;
+ const drop=sec==0?1:.35;
+ return{low:Math.min(1,(.18+.85*kick)*drop+.1),mid:Math.min(1,(.22+.5*snare+.18*Math.sin(t*3.1)**2)*(sec?.8:1)),high:Math.min(1,.12+.55*off*(sec?1.2:.7)+.25*snare)}}
+function drawWave(cv,mode,o){o=o||{};const dpr=2,W=o.w||cv.clientWidth||1500,H=+cv.getAttribute('height');cv.width=W*dpr;cv.height=H*dpr;cv.style.height=H+'px';
+ const c=cv.getContext('2d');c.scale(dpr,dpr);c.fillStyle='#07080a';c.fillRect(0,0,W,H);
+ const span=o.span||10,t0=(o.t||40)-span/2,mid=H/2,hue=o.hue||0;seed=3;
+ const at=x=>t0+x/W*span,px=W/span;
+ // beat grid
+ if(mode=='new'&&!o.plain){for(let b=Math.ceil(t0/SPB);b*SPB<t0+span;b++){const x=(b*SPB-t0)*px,bar=b%4==0;c.fillStyle=bar?'#ffffff40':'#ffffff18';c.fillRect(x,0,1,bar?H:H*.12);if(bar){c.fillRect(x,H*.88,1,H*.12);c.fillStyle='#ffffff90';c.font='10px ui-monospace,monospace';c.fillText(Math.floor(b/4)+1,x+4,11)}}}
+ const pts=[];for(let x=0;x<W;x++){const s=sig(at(x));const j=mode=='now'?.18:.04;pts.push({l:s.low*(1-j+rnd()*j*2),m:s.mid*(1-j+rnd()*j*2),h:s.high*(1-j+rnd()*j*2)})}
+ const played=x=>x<W/2;
+ if(mode=='now'){for(let x=0;x<W;x+=2){const p=pts[x],mx=Math.max(p.l,p.m,p.h),k=255/mx;const r=p.l*k,g=p.m*k,b=p.h*k;
+   c.fillStyle=`rgb(${r*.9|0},${g*.8|0},${Math.min(255,b*.6+60)|0})`;const a=mx*(H*.46);c.fillRect(x,mid-a,2,a*2)}}
+ else{const layer=(key,col,sc,pow)=>{c.beginPath();c.moveTo(0,mid);for(let x=0;x<W;x++)c.lineTo(x,mid-Math.pow(pts[x][key],pow)*sc*mid*.95);for(let x=W-1;x>=0;x--)c.lineTo(x,mid+Math.pow(pts[x][key],pow)*sc*mid*.95);c.closePath();c.fillStyle=col;c.fill()};
+   layer('l','#3a4fe0',1,.8);layer('m','#ff9a3c',.58,.9);layer('h','#f4fbff',.26,1);
+   // dim played
+   if(!o.plain){c.fillStyle='#07080a88';c.fillRect(0,0,W/2,H)}
+   c.fillStyle='#ffffff10';c.fillRect(0,mid,W,1)}
+ // playhead
+ if(mode=='new'&&!o.plain){c.fillStyle='#ffffff';c.fillRect(W/2-1,0,2,H);c.fillStyle='#ffffff30';c.fillRect(W/2-4,0,8,H);
+  // cue flags
+  [[2,'#ff3b3b','A'],[8.5,'#35e06a','B']].forEach(([s,col,l])=>{const x=(o.t-span/2+s)*0+((o.t||40)-span/2+s-t0)*px;if(x>0&&x<W-20){c.fillStyle=col;c.fillRect(x,0,2,H);c.fillRect(x,0,14,13);c.fillStyle='#000';c.font='bold 10px system-ui';c.fillText(l,x+3,10)}})}
+ else{c.fillStyle='#fff';c.fillRect(W/2,0,1,H)}
+}
+// library
+const T=[["Original Don","Daymu","174","7A","3:43"],["Circles v4 (Perfect Visions)","Volitions","174","7A","4:05"],["Rave Repeater","Marshmello","174","7A","2:02"],["Walkman","SKIYE","174","7A","3:22"],["Evacuate The Dancefloor","SUUNE","174","7A","3:35"],["What You Need","Ekko & Sidetrack","174","7A","3:03"],["NEV3R (Original Mix)","Blaine Stranger","174","8A","4:21"],["Roll Too Deep (CASH PONY)","Sub Focus","174","5B","4:02"],["Your Love","Friction, Kanine","174","4A","4:10"],["2Fast2Stop","Flux Pavilion","175","5A","3:23"],["DJ Turn It Up","Dimension","174","4A","2:57"],["Tormenta","Delta Heavy","174","4A","3:19"],["Feel The Vibration","Kanine","174","4A","3:21"],["Can't Let Go","Licia, Krasia","174","4A","2:42"],["Genesis [NOAIR Bootleg]","","172","4A","2:55"],["Energy In Motion","A.M.C, Circadian","174","4A","3:03"],["Pon De Replay","Rihanna","174","4A","3:09"],["Bangarang (Grafix)","Skrillex","174","6A","3:24"],["Kaleidoscope","Delta Heavy","174","3A","4:29"],["Flatlined","REAPER Zomboy","174","2A","2:53"],["Cadence feat. Reiia Lee","Metrik","174","1A","3:51"],["Hold Me Down","Hedex","174","8A","3:44"],["Thumper","Mob Tactics","174","4A","4:07"],["Droid","Dirtyphonics","174","4A","3:35"],["Last Time","Subsonic","174","4A","3:21"],["Night Raver","Mandidextrous","175","11A","3:22"],["Spin Doctor","Document One","174","2A","4:13"],["Rain Dance","Muzz","175","4A","3:09"]];
+const kc=k=>{const n=parseInt(k);const h=(n*30)%360;return `hsl(${h} 65% 60%)`};
+function lib(rows,pv){let h=`<table><tr><th style="width:34px">#</th>${pv?'<th style="width:150px">Preview</th>':''}<th>Title</th><th>Artist</th><th style="width:50px">BPM</th><th style="width:50px">Key</th><th style="width:56px">Time</th><th style="width:70px">Rating</th></tr>`;
+ T.slice(0,rows).forEach((r,i)=>{const cls=i==7?'on':(i==6?'ld':'');h+=`<tr class="${cls}"><td class="dm">${i+1}</td>${pv?`<td><canvas class="pv" height="16" width="140" data-i="${i}" style="width:140px;height:16px"></canvas></td>`:''}<td>${r[0]}</td><td class="mu">${r[1]}</td><td>${r[2]}</td><td><span class="key" style="background:${kc(r[3])}">${r[3]}</span></td><td class="mu">${r[4]}</td><td class="dm">☆☆☆☆☆</td></tr>`});return h+'</table>'}
+const side=`<b>Collection</b><div class="on">All tracks <span>728</span></div><div>History</div><b>Playlists</b><div>RAMPAGE 2027 <span>41</span></div><div>Wizard Bass IV</div><div>CosmoKnot</div><div>R2R Week 2</div><div>ressurecting 2026</div><div>DnBirthday</div><b>Folders</b><div>cosmo_outputs</div><div>edits</div><b>Devices</b><div>USB ROFLOX64</div>`;
+const deckC=(n,col,title,art,bpm,key,rem,mini)=>`<div class="deck" style="border-top:2px solid ${col}"><div class="row"><span style="color:${col};font-weight:600">${n}</span><div style="flex:1;min-width:0"><div class="t">${title}</div><div class="ar">${art}</div></div><div style="text-align:right"><div class="big">${bpm}</div><div class="mu">${key} · ${rem}</div></div></div><canvas class="mini" height="26" data-h="${n=='1'?0:1}"></canvas><div class="pads">${'ABCDEFGH'.split('').map((l,i)=>`<i style="${i<4&&n=='1'?'background:#1c6b34;color:#fff':''}">${l}</i>`).join('')}</div></div>`;
+// A
+document.getElementById('A').innerHTML=`<div class="bar"><div class="dots"><i></i><i></i><i></i></div><div class="seg"><span class="on">Performance</span><span>Edit</span></div><span class="mu">2 decks</span><div class="sp"></div><span class="chip">REC</span><span class="chip">BlackHole 16ch</span><span class="chip">Preferences</span></div>
+<div class="wf"><canvas id="a1" height="84"></canvas><span class="lab">1 · NEV3R</span></div><div class="wf"><canvas id="a2" height="84"></canvas><span class="lab" style="color:var(--b)">2 · Roll Too Deep</span></div>
+<div style="display:grid;grid-template-columns:1fr 150px 1fr;flex:none;border-bottom:1px solid var(--ln)">${deckC('1','var(--a)','NEV3R (Original Mix)','Blaine Stranger','174.00','8A','−3:57')}<div class="deck" style="align-items:center;justify-content:center;border-left:1px solid var(--ln);border-right:1px solid var(--ln)"><div class="mu">MASTER</div><div class="row"><div style="width:10px;height:80px;background:linear-gradient(#e33,#ee3 30%,#3d6 60%);border-radius:3px"></div><div style="width:10px;height:80px;background:linear-gradient(#e33,#ee3 30%,#3d6 60%);border-radius:3px"></div></div><div class="row"><span class="btn" style="border-color:var(--a)">▶</span><span class="btn" style="border-color:var(--b)">▶</span></div></div>${deckC('2','var(--b)','Roll Too Deep (CASH PONY REMIX)','Sub Focus','174.00','5B','−4:01')}</div>
+<div class="lib"><div class="side">${side}</div><div class="tbl">${lib(28,1)}</div></div><div class="note"><b style="color:#fff">A:</b> safest. Pads become 1 row, big dials/FX row fold away. Library = 57%.</div>`;
+// B
+document.getElementById('B').innerHTML=`<div class="bar"><div class="dots"><i></i><i></i><i></i></div><span class="chip">◧</span><div class="seg"><span class="on">Perform</span><span>Edit</span><span>Stems</span></div><div class="sp"></div><span class="chip">● REC</span><span class="chip">FX ▾</span><span style="background:#0c0d10;border:1px solid var(--ln);border-radius:7px;padding:4px 10px;width:220px;color:var(--dm)">⌕ Search library</span></div>
+<div style="display:flex;flex:1;min-height:0"><div class="side" style="width:210px;background:#101216">${side}</div><div style="flex:1;display:flex;flex-direction:column;min-width:0">
+<div class="wf"><canvas id="b1" height="64"></canvas></div><div class="wf"><canvas id="b2" height="64"></canvas></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--ln);flex:none">
+${[['1','var(--a)','NEV3R (Original Mix)','Blaine Stranger','174.00','8A','−3:57'],['2','var(--b)','Roll Too Deep (CASH PONY REMIX)','Sub Focus','174.00','5B','−4:01']].map(d=>`<div class="deck" style="flex-direction:row;align-items:center;gap:14px;padding:8px 12px;border-bottom:2px solid ${d[1]}"><span class="btn" style="border-color:${d[1]};width:34px;height:34px">▶</span><div style="flex:1;min-width:0"><div class="t" style="font-size:14px">${d[2]}</div><div class="ar">${d[3]}</div></div><div class="pads" style="width:230px">${'ABCD'.split('').map((l,i)=>`<i style="grid-column:span 2;${i<3&&d[0]=='1'?'background:#1c6b34;color:#fff':''}">${l}</i>`).join('')}</div><div style="text-align:right"><div class="big" style="font-size:22px">${d[4]}</div><div class="mu">${d[5]} · ${d[6]}</div></div></div>`).join('')}</div>
+<div class="tbl">${lib(30,1)}</div></div></div><div class="note"><b style="color:#fff">B:</b> feels like Music/Finder. Native-style sidebar, segmented control, search in the toolbar. Library = 68%.</div>`;
+// C
+document.getElementById('C').innerHTML=`<div class="bar"><div class="dots"><i></i><i></i><i></i></div><b>Cosmo Remix</b><div class="seg"><span class="on">Perform</span><span>Edit</span></div><div class="sp"></div><span class="chip">FX ▴</span><span class="chip">Pads ▴</span><span class="chip">Mixer ▴</span><span class="chip">● REC</span></div>
+<div class="wf"><canvas id="c1" height="96"></canvas><span class="lab">1</span></div><div class="wf"><canvas id="c2" height="96"></canvas><span class="lab" style="color:var(--b)">2</span></div><div class="wf" style="border-bottom:0"><canvas id="c3" height="30"></canvas></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;flex:none;border-top:1px solid var(--ln);border-bottom:1px solid var(--ln)">
+${[['1','var(--a)','NEV3R (Original Mix)','174.00 · 8A','−3:57'],['2','var(--b)','Roll Too Deep (CASH PONY REMIX)','174.00 · 5B','−4:01']].map(d=>`<div class="row" style="padding:6px 12px;gap:12px;border-left:3px solid ${d[1]};background:var(--p1)"><span class="btn" style="border-color:${d[1]};width:28px;height:28px;font-size:11px">▶</span><div style="flex:1" class="t">${d[2]}</div><span class="mu">${d[3]}</span><span class="big" style="font-size:16px">${d[4]}</span></div>`).join('')}</div>
+<div class="tbl" style="background:var(--bg);display:flex;flex:1;min-height:0"><div class="side" style="width:180px">${side}</div><div class="tbl">${lib(40,1)}</div></div><div class="note"><b style="color:#fff">C:</b> biggest waveforms and library (~66%). Needs a click for pads/FX/mixer, or hardware on the controller.</div>`;
+function paint(){
+ drawWave(document.getElementById('w-now'),'now',{span:8,w:1500});drawWave(document.getElementById('w-new'),'new',{span:8,w:1500});
+ [['a1',10,0,1500],['a2',10,0,1500],['b1',10,0,1380],['b2',10,0,1380],['c1',12,0,1590],['c2',12,0,1590]].forEach(([id,s])=>drawWave(document.getElementById(id),'new',{span:s,t:id.endsWith('2')?44.3:40}));
+ const o=document.getElementById('c3');drawWave(o,'new',{span:120,t:60,plain:1});
+ document.querySelectorAll('canvas.mini').forEach(c=>drawWave(c,'new',{span:60,t:+c.dataset.h?50:30,w:600,plain:1}));
+ document.querySelectorAll('canvas.pv').forEach(c=>drawWave(c,'new',{span:30,t:20+(+c.dataset.i)*7,w:140,plain:1}));
+}
+paint();
+const q=new URLSearchParams(location.search).get('only');if(q){document.querySelectorAll('h1,h2,.cmp,.frame').forEach(e=>{const keep=(q=='cmp'?e.classList.contains('cmp'):e.id==q);e.style.display=keep?'':'none'});document.body.style.padding='0'}
+</script></body></html>

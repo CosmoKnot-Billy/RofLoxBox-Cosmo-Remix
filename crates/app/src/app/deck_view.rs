@@ -14,6 +14,7 @@ use crate::widgets::{RoundIcon, round_button};
 
 /// Accent colours of lit buttons.
 const RED: Color32 = Color32::from_rgb(230, 60, 50);
+use crate::config::DeckSize;
 use crate::deck::{Deck, TempoRange, display_key, format_key};
 use crate::effects::{Effects, FX_BEATS, PadFxSlot, beat_label};
 use crate::layout::{DeckElement, DeckLayout, Place, Section};
@@ -168,6 +169,9 @@ fn live_size(ui: &Ui, index: usize, section: Section, layout: &DeckLayout) -> (f
         .unwrap_or_else(|| layout.size(section))
 }
 
+/// A super slim deck is being drawn: its numbers line has less room.
+static SUPER_SLIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The tempo display's size (its own slider), as BUTTON_SCALE.
 static RING_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
@@ -265,115 +269,120 @@ impl RofLoxBoxApp {
             editing,
             out: DeckOut::default(),
         };
-        // The overview across the whole deck on top, when the layout says so.
-        let wide = layout.overview_wide && layout.is_shown(DeckElement::Overview);
-        let top = wide.then(|| {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| draw_element(ui, DeckElement::Overview, &mut parts),
-            )
-            .response
-            .rect
-        });
-        let area = ui.horizontal_top(|ui| {
-            // The side column outside: on the right of a left deck, on the
-            // left of a right one, so the two decks mirror each other.
-            for main in if mirror { [false, true] } else { [true, false] } {
-                if main {
-                    ui.allocate_ui_with_layout(
-                        vec2(main_width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(main_width);
-                            ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
-                            // Editing: what goes by EJECT, apart, to drag
-                            // (only the transport and SHIFT / GATE / GRID fit).
-                            if editing {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
-                                    ui.label(RichText::new("Under the deck name:").small().weak());
-                                    for &section in &layout.header {
-                                        place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                    }
-                                    drop_zone(ui, "+", 22.0, Some(Place::Header), &mut moved);
-                                    ui.separator();
-                                    for (right, label) in [(false, "◀ Left"), (true, "Right ▶")] {
-                                        if ui.selectable_label(layout.header_right == right, label).clicked() {
-                                            align = Some(right);
+        let size = self.config.prefs.deck_size;
+        let area = if size != DeckSize::Normal && !editing {
+            slim_deck(ui, &mut parts, size, mirror)
+        } else {
+            // The overview across the whole deck on top, when the layout says so.
+            let wide = layout.overview_wide && layout.is_shown(DeckElement::Overview);
+            let top = wide.then(|| {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| draw_element(ui, DeckElement::Overview, &mut parts),
+                )
+                .response
+                .rect
+            });
+            let area = ui.horizontal_top(|ui| {
+                // The side column outside: on the right of a left deck, on the
+                // left of a right one, so the two decks mirror each other.
+                for main in if mirror { [false, true] } else { [true, false] } {
+                    if main {
+                        ui.allocate_ui_with_layout(
+                            vec2(main_width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(main_width);
+                                ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
+                                // Editing: what goes by EJECT, apart, to drag
+                                // (only the transport and SHIFT / GATE / GRID fit).
+                                if editing {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
+                                        ui.label(RichText::new("Under the deck name:").small().weak());
+                                        for &section in &layout.header {
+                                            place_section(ui, section, &layout, &mut parts, editing, &mut moved);
                                         }
-                                    }
-                                });
-                            }
-                            for (r, row) in layout.main.iter().enumerate() {
-                                let row: Vec<Section> =
-                                    row.iter().copied().filter(|s| editing || layout.section_shown(*s)).collect();
-                                if row.is_empty() {
-                                    continue;
+                                        drop_zone(ui, "+", 22.0, Some(Place::Header), &mut moved);
+                                        ui.separator();
+                                        for (right, label) in [(false, "◀ Left"), (true, "Right ▶")] {
+                                            if ui.selectable_label(layout.header_right == right, label).clicked() {
+                                                align = Some(right);
+                                            }
+                                        }
+                                    });
                                 }
-                                // Sections side by side; one that no longer fits
-                                // goes to the next line whole.
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
-                                    for &section in &row {
-                                        keep_together(ui, (index, section), |ui| {
+                                for (r, row) in layout.main.iter().enumerate() {
+                                    let row: Vec<Section> =
+                                        row.iter().copied().filter(|s| editing || layout.section_shown(*s)).collect();
+                                    if row.is_empty() {
+                                        continue;
+                                    }
+                                    // Sections side by side; one that no longer fits
+                                    // goes to the next line whole.
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(s(SECTION_GAP), s(SECTION_GAP));
+                                        for &section in &row {
+                                            keep_together(ui, (index, section), |ui| {
+                                                place_section(ui, section, &layout, &mut parts, editing, &mut moved);
+                                            });
+                                        }
+                                        if editing {
+                                            drop_zone(ui, "+", 22.0, Some(Place::RowEnd(r)), &mut moved);
+                                        }
+                                    });
+                                }
+                                if editing {
+                                    ui.horizontal(|ui| {
+                                        drop_zone(ui, "New row", 120.0, Some(Place::NewRow), &mut moved);
+                                        drop_zone(ui, "Hide", 80.0, None, &mut moved);
+                                    });
+                                }
+                            },
+                        );
+                    } else if has_side {
+                        if !mirror {
+                            ui.add_space(s(SIDE_SPACE));
+                        }
+                        ui.allocate_ui_with_layout(
+                            vec2(side_width(), 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(side_width());
+                                ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
+                                // The column by the mixer is drawn mirrored on a
+                                // right deck: everything in it left for right.
+                                set_mirrored(ui, mirror);
+                                set_in_side(ui, true);
+                                for &section in layout.side.iter().filter(|s| editing || layout.section_shown(**s)) {
+                                    if mirror {
+                                        // Snapped to the far side, as the left deck's
+                                        // are to theirs (mirrored).
+                                        against_far_side(ui, (index, "side", section), |ui| {
                                             place_section(ui, section, &layout, &mut parts, editing, &mut moved);
                                         });
-                                    }
-                                    if editing {
-                                        drop_zone(ui, "+", 22.0, Some(Place::RowEnd(r)), &mut moved);
-                                    }
-                                });
-                            }
-                            if editing {
-                                ui.horizontal(|ui| {
-                                    drop_zone(ui, "New row", 120.0, Some(Place::NewRow), &mut moved);
-                                    drop_zone(ui, "Hide", 80.0, None, &mut moved);
-                                });
-                            }
-                        },
-                    );
-                } else if has_side {
-                    if !mirror {
-                        ui.add_space(s(SIDE_SPACE));
-                    }
-                    ui.allocate_ui_with_layout(
-                        vec2(side_width(), 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(side_width());
-                            ui.spacing_mut().item_spacing.y = s(SECTION_GAP);
-                            // The column by the mixer is drawn mirrored on a
-                            // right deck: everything in it left for right.
-                            set_mirrored(ui, mirror);
-                            set_in_side(ui, true);
-                            for &section in layout.side.iter().filter(|s| editing || layout.section_shown(**s)) {
-                                if mirror {
-                                    // Snapped to the far side, as the left deck's
-                                    // are to theirs (mirrored).
-                                    against_far_side(ui, (index, "side", section), |ui| {
+                                    } else {
                                         place_section(ui, section, &layout, &mut parts, editing, &mut moved);
-                                    });
-                                } else {
-                                    place_section(ui, section, &layout, &mut parts, editing, &mut moved);
+                                    }
                                 }
-                            }
-                            set_mirrored(ui, false);
-                            set_in_side(ui, false);
-                            if editing {
-                                drop_zone(ui, "+", side_width() - 4.0, Some(Place::SideEnd), &mut moved);
-                            }
-                        },
-                    );
-                    if mirror {
-                        ui.add_space(s(SIDE_SPACE));
+                                set_mirrored(ui, false);
+                                set_in_side(ui, false);
+                                if editing {
+                                    drop_zone(ui, "+", side_width() - 4.0, Some(Place::SideEnd), &mut moved);
+                                }
+                            },
+                        );
+                        if mirror {
+                            ui.add_space(s(SIDE_SPACE));
+                        }
                     }
                 }
+            });
+            match top {
+                Some(top) => area.response.rect.union(top),
+                None => area.response.rect,
             }
-        });
-        let area = match top {
-            Some(top) => area.response.rect.union(top),
-            None => area.response.rect,
         };
 
         let out = parts.out;
@@ -470,14 +479,20 @@ fn tempo_display(
     painter.circle_filled(mark, 4.0, if playing { Color32::WHITE } else { Color32::from_gray(150) });
     let weak = ui.visuals().weak_text_color();
     let strong = ui.visuals().strong_text_color();
-    painter.text(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, "BPM", egui::FontId::proportional(10.0), weak);
+    // A small ring (Slim decks) shows only the BPM; the rest is in its
+    // right-click menu.
+    let small_ring = size < 90.0;
+    if !small_ring {
+        painter.text(center - vec2(0.0, size * 0.25), egui::Align2::CENTER_CENTER, "BPM", egui::FontId::proportional(10.0), weak);
+    }
     match deck.current_bpm() {
         _ if editing.is_some() => {}
         Some(bpm) => {
             let whole = format!("{}", bpm.trunc() as i64);
             let decimals = format!(".{:02}", ((bpm.fract() * 100.0).round() as i64).min(99));
-            let big = ui.painter().layout_no_wrap(whole, egui::FontId::proportional(size * 0.2), strong);
-            let small = ui.painter().layout_no_wrap(decimals, egui::FontId::proportional(size * 0.11), strong);
+            let (whole_size, decimals_size) = if small_ring { (0.27, 0.16) } else { (0.2, 0.11) };
+            let big = ui.painter().layout_no_wrap(whole, egui::FontId::proportional(size * whole_size), strong);
+            let small = ui.painter().layout_no_wrap(decimals, egui::FontId::proportional(size * decimals_size), strong);
             let width = big.size().x + small.size().x;
             let left = center.x - width / 2.0;
             let baseline = center.y - size * 0.02;
@@ -492,58 +507,62 @@ fn tempo_display(
             painter.text(center, egui::Align2::CENTER_CENTER, "—", egui::FontId::proportional(size * 0.18), weak);
         }
     }
-    let percent = (deck.tempo_ratio() - 1.0) * 100.0;
-    let line = center.y + size * 0.15;
-    // The tempo left of the range (right of it when mirrored).
-    let (first, second) = if mirrored(ui) {
-        (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER)
+    if small_ring {
+        tempo_menu(&response, deck, engine, ranges);
     } else {
-        (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER)
-    };
-    let away = if mirrored(ui) { 4.0 } else { -4.0 };
-    painter.text(
-        egui::pos2(center.x + away, line),
-        first,
-        format!("{percent:+.2}%"),
-        egui::FontId::proportional(11.0),
-        ui.visuals().text_color(),
-    );
-    painter.text(
-        egui::pos2(center.x - away, line),
-        second,
-        deck.tempo_range.label(),
-        egui::FontId::proportional(11.0),
-        Color32::from_rgb(110, 200, 110),
-    );
-    // Clicking the tempo and range: the next of the saved ranges.
-    let line_rect = egui::Rect::from_center_size(egui::pos2(center.x, line), vec2(size * 0.8, size * 0.12));
-    let cycle = ui
-        .interact(line_rect, egui::Id::new(("tempo range cycle", index)), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Click: the next tempo range");
-    if cycle.hovered() {
-        painter.rect_stroke(line_rect, 3.0, Stroke::new(1.0_f32, Color32::from_gray(90)), egui::StrokeKind::Inside);
-    }
-    if cycle.clicked() && !ranges.is_empty() {
-        let next = deck.tempo_range.next(ranges);
-        deck.set_tempo_range(next, engine);
-    }
-    // − + under them, small and well inside the ring.
-    let button = vec2(size * 0.12, size * 0.09).max(vec2(18.0, 15.0));
-    let y = center.y + size * 0.27;
-    let small = |text: &str| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
-    let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
-    let hover = if deck.tempo_fader_active() { "Tempo −0.02 %" } else { "Follows the master (SYNC)" };
-    // + on the left when mirrored.
-    let side = if mirrored(ui) { -1.0 } else { 1.0 };
-    let minus = egui::Rect::from_center_size(egui::pos2(center.x - side * button.x * 0.6, y), button);
-    if ui.put(minus, small("−")).on_hover_text(hover).clicked() {
-        deck.set_tempo_fader(deck.tempo_fader - step, engine);
-    }
-    let hover = if deck.tempo_fader_active() { "Tempo +0.02 %" } else { "Follows the master (SYNC)" };
-    let plus = egui::Rect::from_center_size(egui::pos2(center.x + side * button.x * 0.6, y), button);
-    if ui.put(plus, small("+")).on_hover_text(hover).clicked() {
-        deck.set_tempo_fader(deck.tempo_fader + step, engine);
+        let percent = (deck.tempo_ratio() - 1.0) * 100.0;
+        let line = center.y + size * 0.15;
+        // The tempo left of the range (right of it when mirrored).
+        let (first, second) = if mirrored(ui) {
+            (egui::Align2::LEFT_CENTER, egui::Align2::RIGHT_CENTER)
+        } else {
+            (egui::Align2::RIGHT_CENTER, egui::Align2::LEFT_CENTER)
+        };
+        let away = if mirrored(ui) { 4.0 } else { -4.0 };
+        painter.text(
+            egui::pos2(center.x + away, line),
+            first,
+            format!("{percent:+.2}%"),
+            egui::FontId::proportional(11.0),
+            ui.visuals().text_color(),
+        );
+        painter.text(
+            egui::pos2(center.x - away, line),
+            second,
+            deck.tempo_range.label(),
+            egui::FontId::proportional(11.0),
+            Color32::from_rgb(110, 200, 110),
+        );
+        // Clicking the tempo and range: the next of the saved ranges.
+        let line_rect = egui::Rect::from_center_size(egui::pos2(center.x, line), vec2(size * 0.8, size * 0.12));
+        let cycle = ui
+            .interact(line_rect, egui::Id::new(("tempo range cycle", index)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Click: the next tempo range");
+        if cycle.hovered() {
+            painter.rect_stroke(line_rect, 3.0, Stroke::new(1.0_f32, Color32::from_gray(90)), egui::StrokeKind::Inside);
+        }
+        if cycle.clicked() && !ranges.is_empty() {
+            let next = deck.tempo_range.next(ranges);
+            deck.set_tempo_range(next, engine);
+        }
+        // − + under them, small and well inside the ring.
+        let button = vec2(size * 0.12, size * 0.09).max(vec2(18.0, 15.0));
+        let y = center.y + size * 0.27;
+        let small = |text: &str| egui::Button::new(egui::RichText::new(text).size((size * 0.06).clamp(10.0, 14.0))).small();
+        let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
+        let hover = if deck.tempo_fader_active() { "Tempo −0.02 %" } else { "Follows the master (SYNC)" };
+        // + on the left when mirrored.
+        let side = if mirrored(ui) { -1.0 } else { 1.0 };
+        let minus = egui::Rect::from_center_size(egui::pos2(center.x - side * button.x * 0.6, y), button);
+        if ui.put(minus, small("−")).on_hover_text(hover).clicked() {
+            deck.set_tempo_fader(deck.tempo_fader - step, engine);
+        }
+        let hover = if deck.tempo_fader_active() { "Tempo +0.02 %" } else { "Follows the master (SYNC)" };
+        let plus = egui::Rect::from_center_size(egui::pos2(center.x + side * button.x * 0.6, y), button);
+        if ui.put(plus, small("+")).on_hover_text(hover).clicked() {
+            deck.set_tempo_fader(deck.tempo_fader + step, engine);
+        }
     }
     // The BPM being typed, where it shows: Enter sets it, Esc (or clicking
     // away) cancels.
@@ -576,6 +595,208 @@ fn tempo_display(
         }
     }
     let _ = response;
+}
+
+/// The small ring's right-click menu: what the big ring has around it.
+fn tempo_menu(response: &egui::Response, deck: &mut Deck, engine: &mut Engine, ranges: &[TempoRange]) {
+    response.clone().on_hover_text("Double-click: type the BPM. Right-click: range, reset, −/+").context_menu(|ui| {
+        let mut range = deck.tempo_range;
+        egui::ComboBox::from_id_salt(("small range", response.id)).selected_text(range.label()).show_ui(ui, |ui| {
+            for &option in ranges {
+                ui.selectable_value(&mut range, option, option.label());
+            }
+        });
+        if range != deck.tempo_range {
+            deck.set_tempo_range(range, engine);
+        }
+        let step = (TEMPO_NUDGE_STEP / deck.tempo_range.fraction()) as f32;
+        ui.horizontal(|ui| {
+            if ui.button("−").on_hover_text("Tempo −0.02 %").clicked() {
+                deck.set_tempo_fader(deck.tempo_fader - step, engine);
+            }
+            if ui.button("+").on_hover_text("Tempo +0.02 %").clicked() {
+                deck.set_tempo_fader(deck.tempo_fader + step, engine);
+            }
+            if ui.button("RESET").on_hover_text("Tempo back to ±0").clicked() {
+                deck.reset_tempo(engine);
+                ui.close();
+            }
+        });
+    });
+}
+
+/// A slim deck: what is left of a deck when height matters (View → Deck
+/// size). Returns the area it takes. Uses the same controls as the full deck.
+fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> egui::Rect {
+    use DeckElement as E;
+    let super_slim = size == DeckSize::SuperSlim;
+    let index = p.index;
+    p.compact = true;
+    SUPER_SLIM.store(super_slim, std::sync::atomic::Ordering::Relaxed);
+    // The pads are not shown, so GRID opens its editor under its button.
+    p.pads_shown = false;
+    let ring = if super_slim { 52.0 } else { 64.0 };
+    TEMPO_SCALE.set(ring / (140.0 * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed))));
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+        draw_element(ui, E::Overview, p);
+        // Every slim deck is the same height, so two decks line up.
+        ui.set_min_height(if super_slim { 128.0 } else { 172.0 });
+        {
+            // One line: the name on the left, the numbers on the right (their
+            // width as drawn last time, since they are drawn left to right).
+            let info_id = egui::Id::new(("slim info width", index));
+            let info_width: f32 = ui.data(|d| d.get_temp(info_id)).unwrap_or(380.0);
+            ui.horizontal(|ui| {
+                let name_width = (ui.available_width() - info_width - 12.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    vec2(name_width, 24.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_max_width(name_width);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        ui.label(RichText::new(format!("{}", index + 1)).strong().color(DECK_COLORS[index]));
+                        if let Some((other, playing)) = p.other_deck {
+                            let label = RichText::new(format!("⇄ {}", other + 1)).small().strong();
+                            let label = if playing { label.color(DECK_COLORS[other]) } else { label.weak() };
+                            if ui.small_button(label).on_hover_text(format!("Show deck {} here", other + 1)).clicked() {
+                                p.out.switch_to = Some(other);
+                            }
+                        }
+                        if let Some(title) = p.deck.loading_title() {
+                            ui.spinner();
+                            ui.label(format!("Loading {title}…"));
+                        }
+                        draw_element(ui, E::Title, p);
+                    },
+                );
+                let used = ui.horizontal(|ui| draw_element(ui, E::Info, p)).response.rect.width();
+                ui.data_mut(|d| d.insert_temp(info_id, used));
+            });
+            if let Some(err) = &p.deck.error {
+                ui.colored_label(WARN, err);
+            }
+        }
+        // As in rekordbox: the ring by the mixer, then CUE and play, then the cues.
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let width = (ui.available_width() - ring - 2.0 * 28.0 - 3.0 * 6.0 - 12.0).max(80.0);
+            let buttons = |ui: &mut Ui, p: &mut Parts<'_>| {
+                p.round_size = Some(28.0);
+                draw_element(ui, E::Cue, p);
+                draw_element(ui, E::Play, p);
+                p.round_size = None;
+            };
+            let cues = |ui: &mut Ui, p: &mut Parts<'_>| {
+                ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_width(width);
+                    if super_slim { cue_chips(ui, p) } else { cue_list(ui, p) }
+                });
+            };
+            if mirror {
+                draw_element(ui, E::TempoDisplay, p);
+                buttons(ui, p);
+                cues(ui, p);
+            } else {
+                cues(ui, p);
+                buttons(ui, p);
+                draw_element(ui, E::TempoDisplay, p);
+            }
+        });
+        {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = s(GAP);
+                header_line(ui, p);
+                if p.deck.track.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let locked = p.load_lock && p.engine.is_playing(index);
+                        let hint = if locked { "Eject/Load Lock: stop the deck first" } else { "Take the track off this deck" };
+                        let eject = ui
+                            .add_enabled(!locked, egui::Button::new(RichText::new("EJECT").small()))
+                            .on_hover_text(hint)
+                            .on_disabled_hover_text(hint);
+                        p.out.eject = eject.clicked();
+                        if p.deck.sync {
+                            ui.label(RichText::new("SYNC").small().strong().color(ACTIVE));
+                        }
+                        if p.is_master {
+                            ui.label(RichText::new("MASTER").small().strong().color(CUE_COLOR));
+                        }
+                    });
+                }
+            });
+        }
+    })
+    .response
+    .rect
+}
+
+/// The hot cues as a list like rekordbox's: A–D down the left, E–H down the
+/// right, a coloured letter and the time, pressed like the pads in HOT CUE mode.
+fn cue_list(ui: &mut Ui, p: &mut Parts<'_>) {
+    let deck = &mut *p.deck;
+    let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
+    let width = ((ui.available_width() - 8.0) / 2.0).min(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 1.0);
+        for column in 0..2 {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for slot in column * 4..column * 4 + 4 {
+                    let cue = deck.track.as_ref().and_then(|t| t.hot_cues[slot]);
+                    let (rect, response) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
+                    let painter = ui.painter_at(rect);
+                    if response.hovered() {
+                        painter.rect_filled(rect, 2.0, Color32::from_white_alpha(14));
+                    }
+                    let letter = char::from(b'A' + slot as u8).to_string();
+                    let chip = egui::Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(14.0, 14.0));
+                    let (fill, text, ink) = match cue {
+                        Some(c) => (c.color, format_time(c.seconds), Color32::WHITE),
+                        None => (Color32::from_gray(38), String::new(), Color32::from_gray(110)),
+                    };
+                    painter.rect_filled(chip, 2.0, fill);
+                    painter.text(chip.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(10.0), if cue.is_some() { Color32::BLACK } else { ink });
+                    painter.text(egui::pos2(chip.right() + 5.0, rect.center().y), egui::Align2::LEFT_CENTER, text, egui::FontId::monospace(11.0), ink);
+                    let response = response.on_hover_text("Hot cue: click to jump, Shift or right-click to delete");
+                    hold_pad(ui, &response, PadMode::HotCue, slot, shift_held, &mut p.pad_held[slot], &mut p.out);
+                }
+            });
+        }
+    });
+}
+
+/// The hot cues as chips in a row (A–D; E–H in a second row only when the
+/// track has one there), pressed like the pads in HOT CUE mode.
+fn cue_chips(ui: &mut Ui, p: &mut Parts<'_>) {
+    let deck = &mut *p.deck;
+    let shift_held = deck.screen_shift || ui.input(|i| i.modifiers.shift);
+    let more = deck.track.as_ref().is_some_and(|t| t.hot_cues[4..].iter().any(Option::is_some));
+    let rows = if more { 2 } else { 1 };
+    let width = (ui.available_width() - 3.0 * 4.0) / 4.0;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+        for row in 0..rows {
+            ui.horizontal(|ui| {
+                for slot in row * 4..row * 4 + 4 {
+                    let cue = deck.track.as_ref().and_then(|t| t.hot_cues[slot]);
+                    let letter = char::from(b'A' + slot as u8);
+                    let (text, fill) = match cue {
+                        Some(c) => (format!("{letter}  {}", format_time(c.seconds)), c.color.gamma_multiply(0.6)),
+                        None => (letter.to_string(), ui.visuals().widgets.inactive.bg_fill),
+                    };
+                    let button = egui::Button::new(RichText::new(text).monospace().small().strong())
+                        .fill(fill)
+                        .min_size(vec2(width, 22.0))
+                        .sense(Sense::click_and_drag());
+                    let response = ui
+                        .add_enabled(deck.track.is_some(), button)
+                        .on_hover_text("Hot cue: click to jump, Shift or right-click to delete");
+                    hold_pad(ui, &response, PadMode::HotCue, slot, shift_held, &mut p.pad_held[slot], &mut p.out);
+                }
+            });
+        }
+    });
 }
 
 /// Inside a section's panel, around its controls.
@@ -1309,7 +1530,14 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 Some(true) => remaining.color(RED),
                 _ => remaining.weak(),
             });
-            // Bar counter, and bars until the next memory cue, like rekordbox.
+            // Bar counter, and bars until the next memory cue, like rekordbox
+            // (not on a super slim deck, where the line is short).
+            if SUPER_SLIM.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(db) = new_gain {
+                    deck.set_track_gain(db, engine);
+                }
+                return;
+            }
             ui.separator();
             let (bar, beat) = track.bar_and_beat(position);
             ui.label(RichText::new(format!("{bar}.{beat}")).size(size).monospace())

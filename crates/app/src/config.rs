@@ -200,6 +200,30 @@ pub enum Theme {
     System,
 }
 
+/// How tall each deck's controls are (View → Deck size).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeckSize {
+    /// Your deck layout, as arranged.
+    #[default]
+    Normal,
+    /// Overview, name and buttons, hot cues in a row, a small BPM ring.
+    Slim,
+    /// The same on as few lines as fit.
+    SuperSlim,
+}
+
+impl DeckSize {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Slim, Self::SuperSlim];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Slim => "Slim",
+            Self::SuperSlim => "Super slim",
+        }
+    }
+}
+
 /// How decks and the mixer behave (Preferences window), like rekordbox's
 /// controller preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,6 +257,7 @@ pub struct Preferences {
     /// (`None`: ask each time).
     pub edit_delete: Option<rofloxbox_audio::DeleteOptions>,
     pub theme: Theme,
+    pub deck_size: DeckSize,
     /// Text size in percent of the normal size.
     pub text_scale: u32,
     /// The deck controls' size in percent (buttons, pads, the side column).
@@ -394,6 +419,7 @@ impl Default for Preferences {
             beat_fx_cycle: rofloxbox_audio::BeatFxKind::ALL.to_vec(),
             edit_delete: None,
             theme: Theme::Dark,
+            deck_size: DeckSize::Normal,
             text_scale: 100,
             button_scale: 100,
             tempo_display_scale: 100,
