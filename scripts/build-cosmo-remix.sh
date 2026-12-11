@@ -1,5 +1,5 @@
 #!/bin/sh
-# Billy's version only (branch `billy`, never sent to roflox): builds
+# Billy's version only (branch `cosmo-remix`, never sent to roflox): builds
 # "RofLoxBox Cosmo Remix.app" with its own icon and bundle id, so it sits
 # next to the official RofLoxBox.app. Both use the same library
 # (~/Library/Application Support/RofLoxBox); don't run both at once.
