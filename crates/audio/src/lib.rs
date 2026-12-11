@@ -8,6 +8,7 @@ mod fx;
 mod mirror;
 mod preview;
 mod record;
+mod report;
 mod resample;
 mod session;
 mod stems;
@@ -27,6 +28,7 @@ pub use fx::{BeatFx, BeatFxKind, BeatFxParams, ColorFx, ColorFxKind, FxTarget};
 pub use preview::SessionPlayer;
 pub use resample::resample;
 pub use record::{Recording, write_float_wav_file, write_wav_file};
+pub use report::{Heard, NamesOnly, heard, set_report};
 pub use session::{
     Clash, Clip, Comparison, DeleteOptions, Edit, Move, is_edit, orig_path, Curve, Exported, Files, FxSpan, Grid, Nudge, Outline, PlayEdges, Played, Point, Rendered, SYNC_CHECK_SECS,
     SYNC_DRIFT_BEATS, Session, Setting, Sources, StemLevels, StemSpan, StemsSource, SyncSpan, TrackMove, TrackSpan,
