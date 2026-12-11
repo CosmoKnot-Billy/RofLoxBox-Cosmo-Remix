@@ -1,6 +1,6 @@
 #!/bin/sh
 # Billy's version only (branch `cosmo-remix`, never sent to roflox): builds
-# "RofLoxBox Cosmo Remix.app" with its own icon and bundle id, so it sits
+# "RB Cosmo Remix.app" with its own icon and bundle id, so it sits
 # next to the official RofLoxBox.app. Both use the same library
 # (~/Library/Application Support/RofLoxBox); don't run both at once.
 #   --install  also copies it to /Applications (replacing an older Cosmo Remix)
@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=11.0
 VERSION=$(scripts/version.sh)
-NAME="RofLoxBox Cosmo Remix"
+NAME="RB Cosmo Remix"
 cargo build --release -p rofloxbox-app
 DIST=target/dist
 APP="$DIST/$NAME.app"
