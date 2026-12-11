@@ -51,8 +51,8 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
-- **One-click update on Windows and Linux** (the Mac has it from 0.2). They
-  still open the download page; needs a machine to test on.
+- **One-click update on Linux** (Mac and Windows have it from 0.2; the
+  Windows one is untested on a real PC). Linux still opens the download page.
 - **Dead space in the UI** (Billy, Dec 11): his main problem with the UI. Next focus after the slim modes: go through every panel and remove or fill empty areas.
 - **UI choice: "RB-style" or "Cosmo Remix" layout** (idea Dec 11). A setting to
   pick the original rekordbox-like UI or a new Cosmo Remix UI. Mockups A/B/C

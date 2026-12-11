@@ -26,6 +26,10 @@ Changed from RofLoxBox since December 2026:
   or one playlist, is already cued.
 - **Safety for your cues:** Re-cue by rules, Undo, and a backup and restore
   of every cue.
+- **Slim and Super slim decks:** View → Deck size. Smaller decks and mixer,
+  more room for the library.
+- **Update and restart:** one click in the top bar installs the next version
+  (Mac and Windows).
 - **Its own app:** "RB Cosmo Remix", with its own icon and version number,
   installs next to the official RofLoxBox. Both use the same library, so
   don't run them at the same time.
