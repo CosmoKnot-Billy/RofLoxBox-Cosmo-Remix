@@ -4,7 +4,7 @@
 //! Times are counted from the start of the recording's WAV. Only the channel fader counts for
 //! "heard" (the crossfader is not looked at).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
@@ -17,7 +17,7 @@ use crate::stems::StemLayers;
 const AUDIBLE: f64 = 0.05;
 const FULL: f64 = 0.9;
 /// "Heard at" is listed every this many seconds.
-const STEP_SECS: f64 = 300.0;
+const STEP_SECS: f64 = 60.0;
 
 /// One track as it was heard, in seconds from the start of the recording.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +29,10 @@ pub struct Heard {
     pub to: f64,
     /// The first time its fader was (nearly) all the way up while it played.
     pub full: Option<f64>,
+    pub path: PathBuf,
+    /// When (seconds into the recording) the track played through each of its drops while it was heard.
+    /// Guessed from the music by RofLoxBox's analysis, so only as good as that guess.
+    pub drops: Vec<f64>,
 }
 
 /// Where a channel fader stood while a track played: `(from, to, value)` for each stretch (frames).
@@ -65,11 +69,37 @@ pub fn heard(session: &Session) -> Vec<Heard> {
                 from: first.0 as f64 / rate,
                 to: last.1 as f64 / rate,
                 full: windows.iter().find(|w| w.2 >= FULL).map(|w| w.0 as f64 / rate),
+                path: span.path.clone(),
+                drops: Vec::new(),
             })
         })
         .collect();
     all.sort_by(|a, b| a.from.total_cmp(&b.from));
     all
+}
+
+/// Fills in [`Heard::drops`]: for each track, the moments it played through the places `drops` gives for its
+/// file (seconds into the track), found by replaying the set (jumps and tempo changes are followed).
+/// shortcut: one entry per pass; a loop that goes over a drop again lists it again, near each other ones merged.
+pub fn add_drops(session: &Session, heard: &mut [Heard], drops: &dyn Fn(&Path) -> Vec<f64>) -> Result<()> {
+    if heard.iter().all(|h| drops(&h.path).is_empty()) {
+        return Ok(());
+    }
+    let played = session.played_positions()?;
+    let rate = f64::from(session.rate().max(1));
+    for h in heard.iter_mut() {
+        let Some(deck) = played.get(h.deck - 1) else { continue };
+        let mut times: Vec<f64> = drops(&h.path)
+            .into_iter()
+            .flat_map(|d| deck.passes(d))
+            .map(|frame| frame as f64 / rate)
+            .filter(|t| *t >= h.from - 1.0 && *t <= h.to + 1.0)
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|b, a| *b - *a < 5.0);
+        h.drops = times;
+    }
+    Ok(())
 }
 
 fn hms(secs: f64) -> String {
@@ -116,7 +146,7 @@ pub fn render(
         text.push_str("  (no track was heard)\n");
     }
     let end = heard.iter().map(|h| h.to).fold(0.0, f64::max);
-    text.push_str("\nHEARD AT (every 5 minutes; two tracks means a blend)\n");
+    text.push_str("\nHEARD AT (every minute; two tracks means a blend)\n");
     let mut t = 0.0;
     while t <= end {
         let now: Vec<_> =
@@ -124,6 +154,14 @@ pub fn render(
         let list = if now.is_empty() { "(nothing)".to_owned() } else { now.join("  +  ") };
         text.push_str(&format!("{}  {list}\n", hms(t)));
         t += STEP_SECS;
+    }
+    if heard.iter().any(|h| !h.drops.is_empty()) {
+        text.push_str("\nDROPS (guessed from the music, so check against the video)\n");
+        let mut all: Vec<_> = heard.iter().flat_map(|h| h.drops.iter().map(move |d| (*d, h.name.as_str()))).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (t, name) in all {
+            text.push_str(&format!("{}  {name}\n", at(t)));
+        }
     }
     if !markers.is_empty() {
         text.push_str("\nMARKERS (Shift+Enter while recording)\n");
@@ -159,10 +197,25 @@ pub fn set_report(
     clock: &dyn Fn(f64) -> Option<String>,
     zone: &str,
 ) -> Result<String> {
-    let session = Session::read(path, NamesOnly)?;
+    set_report_with(path, NamesOnly, title, clock, zone, &|_| Vec::new())
+}
+
+/// [`set_report`] that also lists when each track's drops (`drops`: seconds into a track, by file) were
+/// heard. `sources` must give the real audio of the tracks when `drops` finds any, since the set is replayed.
+pub fn set_report_with(
+    path: &Path,
+    sources: impl Sources + 'static,
+    title: &str,
+    clock: &dyn Fn(f64) -> Option<String>,
+    zone: &str,
+    drops: &dyn Fn(&Path) -> Vec<f64>,
+) -> Result<String> {
+    let session = Session::read(path, sources)?;
     let rate = f64::from(session.rate().max(1));
     let markers: Vec<f64> = session.markers().into_iter().map(|m| m as f64 / rate).collect();
-    Ok(render(title, &heard(&session), &markers, clock, zone))
+    let mut heard = heard(&session);
+    add_drops(&session, &mut heard, drops)?;
+    Ok(render(title, &heard, &markers, clock, zone))
 }
 
 #[cfg(test)]
@@ -196,6 +249,8 @@ mod tests {
                 from: 0.0,
                 to: 1260.0,
                 full: Some(30.0),
+                path: PathBuf::new(),
+                drops: vec![1230.0],
             },
             Heard {
                 deck: 2,
@@ -203,6 +258,8 @@ mod tests {
                 from: 1100.0,
                 to: 1500.0,
                 full: None,
+                path: PathBuf::new(),
+                drops: Vec::new(),
             },
         ];
         let text = render(
@@ -224,5 +281,7 @@ mod tests {
         );
         assert!(text.contains("0:20:00  21:20  Noisia - Tentacle  +  Sub Focus - Close"), "{text}");
         assert!(text.contains("UTC+01:00"));
+        assert!(text.contains("DROPS") && text.contains("0:20:30  21:20  Noisia - Tentacle"), "{text}");
+        assert!(text.contains("every minute") && text.contains("0:01:00  Noisia"), "{text}");
     }
 }

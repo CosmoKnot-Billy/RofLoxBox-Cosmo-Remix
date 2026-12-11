@@ -4297,6 +4297,11 @@ mod tests {
         assert_eq!(names, ["Artist - Song 0", "Artist - Song 1"], "{heard:?}");
         assert!(near(heard[0].from, 0.0) && near(heard[0].to, 3.0) && heard[0].full.is_some_and(|f| near(f, 0.0)), "{heard:?}");
         assert!(near(heard[1].from, 2.0) && near(heard[1].to, 4.0) && heard[1].full.is_some_and(|f| near(f, 2.0)), "{heard:?}");
+        // A drop 2 s into track 0 (which had played 0.5 s when recording began) is passed at 1.5 s.
+        let mut with_drops = crate::report::heard(&real);
+        crate::report::add_drops(&real, &mut with_drops, &|p| if p.ends_with("Artist - Song 0.wav") { vec![2.0] } else { Vec::new() }).unwrap();
+        assert!(with_drops[0].drops.len() == 1 && near(with_drops[0].drops[0], 1.5), "{with_drops:?}");
+        assert!(with_drops[1].drops.is_empty());
         let text = crate::report::set_report(&session_path(&wav), "Test", &|_| None, "").unwrap();
         assert!(text.contains("deck 2  Artist - Song 1") && text.contains("MARKERS"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);

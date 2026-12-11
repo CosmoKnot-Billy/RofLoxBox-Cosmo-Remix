@@ -406,7 +406,14 @@ fn write_set_report(wav: &Path) -> Result<PathBuf> {
         start.map(|s| (s + chrono::Duration::milliseconds((secs * 1000.0) as i64)).format("%H:%M:%S").to_string())
     };
     let zone = start.map(|s| format!("UTC{}", s.format("%:z"))).unwrap_or_default();
-    let text = rofloxbox_audio::set_report(&session, &name, &clock, &zone)?;
+    // The drops RofLoxBox guessed for the library's tracks: the set is replayed with the real audio to find
+    // when each was reached, so this takes a little longer than the names alone.
+    let library = rofloxbox_library::Collection::open(&rofloxbox_library::collection_path()).ok();
+    let drops = |path: &Path| -> Vec<f64> {
+        let Some(track) = library.as_ref().and_then(|l| l.tracks.iter().find(|t| t.path == path)) else { return Vec::new() };
+        crate::auto_cues::track_sections(track).into_iter().filter(|(_, kind)| kind == "Drop").map(|(start, _)| start).collect()
+    };
+    let text = rofloxbox_audio::set_report_with(&session, Sources, &name, &clock, &zone, &drops)?;
     let out = wav.with_file_name(format!("{name} set report.txt"));
     std::fs::write(&out, text)?;
     Ok(out)
