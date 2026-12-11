@@ -239,8 +239,22 @@ pub fn edit_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
 pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
     let before = p.clone();
     {
-        section(ui, "Eject/Load Lock", "Locked: no loading onto a playing deck.", |ui| {
-            lock(ui, &mut p.load_lock);
+        section(ui, "Locks", "Locked: a playing deck is kept from these.", |ui| {
+            egui::Grid::new("locks").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                let locks = [
+                    ("Eject/Load Lock", "A playing deck can't be loaded or ejected.", &mut p.load_lock),
+                    ("Needle Lock", "The small waveform of a playing deck doesn't jump.", &mut p.needle_lock),
+                    ("Memory Cue Call Lock", "No memory cue calls on a playing deck.", &mut p.memory_call_lock),
+                ];
+                for (name, help, locked) in locks {
+                    ui.horizontal(|ui| {
+                        ui.label(name);
+                        crate::widgets::help(ui, help);
+                    });
+                    lock(ui, locked);
+                    ui.end_row();
+                }
+            });
         });
         section(ui, "Load", "", |ui| {
             ui.checkbox(&mut p.start_at_first_cue, "Start at the first cue");
@@ -257,17 +271,11 @@ pub fn deck_prefs(ui: &mut Ui, p: &mut Preferences, decks: usize) -> bool {
                     .custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.0}") }),
             );
         });
-        section(ui, "Needle Lock", "Locked: the small waveform of a playing deck doesn't jump.", |ui| {
-            lock(ui, &mut p.needle_lock);
-        });
         section(ui, "Tempo ranges", "TEMPO RANGE steps through these. WIDE is ±100 %.", |ui| {
             tempo_ranges(ui, &mut p.tempo_ranges);
         });
         section(ui, "Beat Sync master", "The loudest playing deck takes over.", |ui| {
             ui.checkbox(&mut p.auto_master, "Pass MASTER on when the master deck leaves the mix");
-        });
-        section(ui, "Memory Cue Call Lock", "Locked: no memory cue calls on a playing deck.", |ui| {
-            lock(ui, &mut p.memory_call_lock);
         });
         section(
             ui,

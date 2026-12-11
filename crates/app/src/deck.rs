@@ -487,6 +487,9 @@ pub struct Deck {
     pub jump_range: f64,
     /// The hot cue currently held in gate mode.
     gate_held: Option<usize>,
+    /// The section label held down with the mouse, and the start it returns
+    /// to on release when it plays gated.
+    section_held: Option<(usize, Option<f64>)>,
     pub slip: bool,
     /// Queue mode: SHIFT + a hot cue queues it instead of deleting it.
     pub queue_mode: bool,
@@ -597,6 +600,7 @@ impl Deck {
             jump_size: 4.0,
             jump_range: 1.0,
             gate_held: None,
+            section_held: None,
             queue_mode: false,
             slip: false,
             slip_pad: None,
@@ -673,7 +677,7 @@ impl Deck {
         self.double_of = None;
         self.cue_point = 0.0;
         (self.loop_in, self.loop_region, self.loop_active) = (None, None, false);
-        (self.gate_held, self.slip_pad) = (None, None);
+        (self.gate_held, self.slip_pad, self.section_held) = (None, None, None);
     }
 
     /// Starts decoding a track and reading its analysis in the background.
@@ -904,6 +908,9 @@ impl Deck {
             self.loading = None;
             match result {
                 Ok((track, audio)) => {
+                    // Loaded onto a playing deck (Eject/Load Lock off): the
+                    // new track plays on, from its cue point.
+                    let was_playing = engine.is_playing(self.index);
                     self.audio = Some(audio.clone());
                     engine.send(Command::Load { deck: self.index, audio });
                     // New track, new stems; the Part Isolator's levels stay.
@@ -943,6 +950,9 @@ impl Deck {
                     self.apply_mixer(engine);
                     self.phase_offset = 0.0;
                     self.apply_tempo(engine);
+                    if was_playing {
+                        engine.send(Command::SetPlaying { deck: self.index, playing: true });
+                    }
                 }
                 Err(err) => self.error = Some(format!("{err:#}")),
             }
@@ -1010,11 +1020,15 @@ impl Deck {
         }
     }
 
+    /// Where a cue or loop set at `seconds` goes: onto the beat with
+    /// quantize, and never before the track's start (the playhead can be
+    /// in the lead-in before it).
     fn quantized(&self, seconds: f64) -> f64 {
-        match (&self.track, self.quantize) {
+        let seconds = match (&self.track, self.quantize) {
             (Some(track), true) => track.nearest_beat_time(seconds),
             _ => seconds,
-        }
+        };
+        seconds.max(0.0)
     }
 
     pub fn toggle_play(&mut self, engine: &mut Engine) {
@@ -1023,7 +1037,11 @@ impl Deck {
         }
         // PLAY while CUE or a gated hot cue is held: keep playing after the
         // release, like a CDJ.
-        let held = std::mem::take(&mut self.previewing) | self.gate_held.take().is_some();
+        let section_gated =
+            self.section_held.as_mut().and_then(|(_, gate)| gate.take()).is_some();
+        let held = std::mem::take(&mut self.previewing)
+            | self.gate_held.take().is_some()
+            | section_gated;
         let playing = held || !engine.is_playing(self.index);
         engine.send(Command::SetPlaying { deck: self.index, playing });
     }
@@ -1289,6 +1307,35 @@ impl Deck {
                 track.hot_cues[slot] = Some(HotCue { seconds: position, color: HOT_CUE_DEFAULT });
                 self.edited = true;
             }
+        }
+    }
+
+    /// The section label held down with the mouse.
+    pub fn section_held(&self) -> Option<usize> {
+        self.section_held.map(|(index, _)| index)
+    }
+
+    /// Section `index` (starting at `start`) pressed: plays from there. In
+    /// gate mode, as a gated hot cue: a paused deck plays while it is held,
+    /// with the cue point there, and a playing deck just jumps (unless the
+    /// preference gates playing decks too).
+    pub fn section_pressed(&mut self, index: usize, start: f64, engine: &mut Engine) {
+        let gated = self.hot_cue_gate
+            && (!engine.is_playing(self.index) || self.prefs.gate_while_playing);
+        if gated {
+            self.cue_point = start;
+        }
+        self.section_held = Some((index, gated.then_some(start)));
+        self.clear_section_queue();
+        self.play_from(start, engine);
+    }
+
+    /// The held section label let go: a gated one goes back to its start
+    /// and pauses.
+    pub fn section_released(&mut self, engine: &mut Engine) {
+        if let Some((_, Some(start))) = self.section_held.take() {
+            engine.send(Command::SetPlaying { deck: self.index, playing: false });
+            engine.send(Command::Seek { deck: self.index, seconds: start });
         }
     }
 

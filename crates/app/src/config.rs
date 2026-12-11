@@ -286,7 +286,9 @@ pub struct Preferences {
     pub waveform_look: crate::waveform_look::WaveformLook,
     /// A loaded track without a beat grid or key gets them detected.
     pub analyze_on_load: bool,
-    /// No loading onto a playing deck.
+    /// Eject/Load Lock: no loading onto, or ejecting, a playing deck. Off
+    /// by default; its own key, as the old `load_lock` was on by default.
+    #[serde(rename = "eject_load_lock")]
     pub load_lock: bool,
     /// Tracks play at their track gain (Auto Gain).
     pub auto_gain: bool,
@@ -373,7 +375,7 @@ impl Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            load_lock: true,
+            load_lock: false,
             auto_gain: true,
             track_end_warning: 30,
             pad_fx: crate::effects::PadFxSlot::defaults(),

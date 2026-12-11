@@ -657,7 +657,7 @@ impl RofLoxBoxApp {
         let playing = self.engine.as_ref().is_some_and(|e| e.is_playing(deck));
         if playing && self.config.prefs.load_lock {
             self.status = Some(format!(
-                "Deck {} is playing — pause it before loading (or turn off Load Lock in Preferences)",
+                "Deck {} is playing — pause it first (or turn off Eject/Load Lock in Preferences)",
                 deck + 1
             ));
         }
