@@ -1,3 +1,44 @@
+# RB Cosmo Remix
+
+A fork of [RofLoxBox](https://github.com/roflox/RofLoxBox), the DJ app by
+[roflox](https://github.com/roflox), with extra features I think of.
+
+**roflox made the majority of this program.** The decks, mixer, effects,
+stems, sections, library, USB export, controllers and recorder are all
+RofLoxBox. If you just want the app, get
+[the original](https://github.com/roflox/RofLoxBox), and if you like it,
+[support roflox](https://buymeacoffee.com/roflox). His updates are pulled
+into this fork.
+
+## What this fork adds
+
+Changed from RofLoxBox since December 2026:
+
+- **Auto cues:** your own rules set hot cues and memory cues from a track's
+  sections, e.g. "hot cue B 16 bars before the 1st drop". Off until you turn
+  it on (Preferences → Analysis).
+- **Suggest rules from my cues:** learns those rules from how your library,
+  or one playlist, is already cued.
+- **Safety for your cues:** Re-cue by rules, Undo, and a backup and restore
+  of every cue.
+- **Its own app:** "RB Cosmo Remix", with its own icon and version number,
+  installs next to the official RofLoxBox. Both use the same library, so
+  don't run them at the same time.
+
+Auto cues and rule suggestions are offered back to RofLoxBox in
+[roflox/RofLoxBox#1](https://github.com/roflox/RofLoxBox/pull/1).
+
+To build and install it on a Mac:
+
+```sh
+scripts/build-cosmo-remix.sh --install
+```
+
+---
+
+Everything below is roflox's README for RofLoxBox (with Auto cues added under
+Sections).
+
 # RofLoxBox
 
 A DJ app for macOS, Windows and Linux, written in Rust: two or four decks,
