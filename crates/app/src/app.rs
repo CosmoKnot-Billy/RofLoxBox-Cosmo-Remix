@@ -1759,6 +1759,7 @@ impl RofLoxBoxApp {
         if !self.config.prefs.keep_stems {
             crate::stems::clear_cache();
         }
+        self.update.relaunch();
         exit_now();
     }
 }
@@ -2180,6 +2181,19 @@ impl RofLoxBoxApp {
             // Look again soon without waiting for input.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        if self.update.installing() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        match self.update.poll_install() {
+            // The usual quit, which saves first and then opens the new app.
+            // Not if a set started meanwhile: then the top bar offers it.
+            Some(Ok(())) if self.recording.is_none() && !self.engine.as_ref().is_some_and(|e| (0..4).any(|d| e.is_playing(d))) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            }
+            Some(Ok(())) => self.log("Update installed: restart when you're done".to_owned(), false),
+            Some(Err(err)) => self.log(format!("Couldn't install the update: {err}"), true),
+            None => {}
+        }
         use crate::update::Outcome;
         let as_version = std::env::var("ROFLOXBOX_UPDATE_AS").ok();
         let line = match self.update.poll(as_version.as_deref().unwrap_or(crate::VERSION)) {
@@ -2197,14 +2211,33 @@ impl RofLoxBoxApp {
             ui.horizontal(|ui| {
                 ui.heading(crate::APP_NAME).on_hover_text(format!("Version {}", crate::VERSION));
                 if let Some(release) = self.update.offer.clone() {
-                    let open = ui
-                        .button(RichText::new(format!("Update {} available", release.version)).color(Color32::from_rgb(110, 200, 110)))
-                        .on_hover_text(format!("This is {}. Opens the release page to download it.", crate::VERSION));
-                    if open.clicked() {
-                        ctx.open_url(egui::OpenUrl::new_tab(&release.url));
-                    }
-                    if ui.small_button("×").on_hover_text("Hide until the next start").clicked() {
-                        self.update.offer = None;
+                    let green = |text: String| RichText::new(text).color(Color32::from_rgb(110, 200, 110));
+                    if self.update.installing() {
+                        ui.label(RichText::new(format!("Downloading {}…", release.version)).weak());
+                    } else if self.update.installed() {
+                        // Still here: something was playing, or the quit was called off.
+                        if ui.button(green("Restart to finish the update".to_owned())).clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    } else {
+                        if self.update.can_install(&release) {
+                            let install = ui
+                                .button(green(format!("Update to {} and restart", release.version)))
+                                .on_hover_text(format!("This is {}. Downloads the update and restarts the app: not during a set.", crate::VERSION));
+                            if install.clicked() {
+                                self.update.install(&release);
+                            }
+                        } else {
+                            let open = ui
+                                .button(green(format!("Update {} available", release.version)))
+                                .on_hover_text(format!("This is {}. Opens the release page to download it.", crate::VERSION));
+                            if open.clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                            }
+                        }
+                        if ui.small_button("×").on_hover_text("Hide until the next start").clicked() {
+                            self.update.offer = None;
+                        }
                     }
                 }
                 ui.separator();

@@ -36,6 +36,8 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
+- **One-click update on Windows and Linux** (the Mac has it from 0.2). They
+  still open the download page; needs a machine to test on.
 - ✅ Done Dec 11 (… menu, or right-click a playlist). **"Suggest rules from my cues"** (idea Dec 11): a button in Auto cues that
   looks at how my library is already cued (hot cues per pad, memory cue
   spacing) against each track's sections, and offers the best-matching rules

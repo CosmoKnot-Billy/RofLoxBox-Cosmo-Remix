@@ -5,6 +5,11 @@ Auto cues and auto cue rule suggestions.
 **Back up your rekordbox library first** (rekordbox: File → Library → Backup
 Library). The app can change it.
 
+## Updating
+
+On a Mac, from 0.2 on, **Update and restart** in the top bar installs the next
+version for you. Coming from 0.1, download this one by hand once.
+
 ## Which file
 
 - **Mac** (Apple Silicon or Intel, macOS 11+): `macos.dmg`
