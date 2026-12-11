@@ -5,8 +5,12 @@
 
 /// The name shown to users.
 pub const APP_NAME: &str = "RofLoxBox";
-/// 0.<number of commits>.0 (see build.rs).
-pub const VERSION: &str = env!("ROFLOXBOX_VERSION");
+/// Cosmo Remix's own version when built as it (packaging/cosmo-remix/VERSION),
+/// else 0.<number of commits>.0 (see build.rs).
+pub const VERSION: &str = match option_env!("COSMO_REMIX_VERSION") {
+    Some(mine) => mine,
+    None => env!("ROFLOXBOX_VERSION"),
+};
 
 mod analyze;
 mod app;

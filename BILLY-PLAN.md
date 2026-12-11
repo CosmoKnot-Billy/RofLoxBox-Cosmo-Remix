@@ -12,9 +12,11 @@ The window says **RB Cosmo Remix 1.0 (RofLoxBox 0.43.0)**:
   new feature 2.0. It's in `packaging/cosmo-remix/VERSION`.
 - **0.43.0 = roflox's version** my copy is built on (his latest release I
   have). It goes up by itself when his updates are pulled in.
-- Only the app from `scripts/build-cosmo-remix.sh --install` shows this.
-  RofLoxBox's own update check may say it's out of date: ignore it, his
-  updates come in when we pull them.
+- Only Cosmo Remix builds show this (`scripts/build-cosmo-remix.sh`, and
+  the downloads). Its update check looks at my releases, not roflox's.
+- **New download release:** raise `packaging/cosmo-remix/VERSION`, push, then
+  GitHub → Actions → Cosmo Remix release → Run workflow. It makes a draft;
+  check it, then press Publish.
 
 ## Version 1
 

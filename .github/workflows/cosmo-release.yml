@@ -1,0 +1,138 @@
+# Builds RB Cosmo Remix for macOS, Windows and Linux and puts it in a DRAFT
+# release v<packaging/cosmo-remix/VERSION> (only the owner sees a draft).
+# Started by hand: Actions → Cosmo Remix release → Run workflow.
+# (release.yml next to this one is roflox's, for RofLoxBox.)
+name: Cosmo Remix release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM: https://github.com/roflox/RofLoxBox
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: git fetch "$UPSTREAM" main:refs/remotes/upstream/main
+      - run: ./scripts/build-cosmo-remix.sh --dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            target/dist/*.dmg
+            target/dist/*.zip
+
+  windows:
+    runs-on: windows-2022
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: git fetch "$UPSTREAM" main:refs/remotes/upstream/main
+      - name: Build and package
+        run: |
+          . scripts/cosmo-version.sh
+          cargo build --release -p rofloxbox-app
+          V=$COSMO_REMIX_VERSION
+          NAME="RB Cosmo Remix"
+          mkdir -p target/dist
+          cp target/release/rofloxbox-app.exe "target/dist/$NAME.exe"
+          command -v makensis || choco install nsis -y --no-progress
+          MAKENSIS=$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")
+          "$MAKENSIS" -V2 "-DNAME=$NAME" '-DICON=..\cosmo-remix\CosmoRemix.ico' \
+            -DVERSION="$V" -DNUMBER="$V.0" \
+            -DEXE="$(cygpath -w "$(pwd)/target/dist/$NAME.exe")" \
+            -DOUT="$(cygpath -w "$(pwd)/target/dist/RB-Cosmo-Remix-$V-windows-x64-setup.exe")" \
+            packaging/windows/RofLoxBox.nsi
+          (cd target/dist && 7z a -bd "RB-Cosmo-Remix-$V-windows-x64.zip" "$NAME.exe" >/dev/null && rm "$NAME.exe")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            target/dist/*.exe
+            target/dist/*.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config libfuse2
+      - run: git fetch "$UPSTREAM" main:refs/remotes/upstream/main
+      - name: Build and package
+        run: |
+          . scripts/cosmo-version.sh
+          cargo build --release -p rofloxbox-app
+          DIR=target/dist/AppDir
+          mkdir -p $DIR/usr/bin $DIR/usr/share/applications \
+            $DIR/usr/share/icons/hicolor/256x256/apps $DIR/usr/share/icons/hicolor/512x512/apps
+          cp target/release/rofloxbox-app $DIR/usr/bin/cosmo-remix
+          sed -e 's/^Name=.*/Name=RB Cosmo Remix/' -e 's/^Exec=.*/Exec=cosmo-remix/' \
+            -e 's/^Icon=.*/Icon=cosmo-remix/' packaging/linux/rofloxbox.desktop \
+            > $DIR/usr/share/applications/cosmo-remix.desktop
+          cp $DIR/usr/share/applications/cosmo-remix.desktop $DIR/
+          cp packaging/cosmo-remix/icon-256.png $DIR/usr/share/icons/hicolor/256x256/apps/cosmo-remix.png
+          cp packaging/cosmo-remix/icon-512.png $DIR/usr/share/icons/hicolor/512x512/apps/cosmo-remix.png
+          cp packaging/cosmo-remix/icon-256.png $DIR/cosmo-remix.png
+          ln -s usr/bin/cosmo-remix $DIR/AppRun
+          FILE=target/dist/RB-Cosmo-Remix-$COSMO_REMIX_VERSION-linux-x86_64
+          tar -C $DIR -czf $FILE.tar.gz usr
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --no-appstream $DIR $FILE.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            target/dist/*.AppImage
+            target/dist/*.tar.gz
+
+  release:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git fetch "$UPSTREAM" main:refs/remotes/upstream/main
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . scripts/cosmo-version.sh
+          TAG=v$COSMO_REMIX_VERSION
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          if [ "$(gh release view $TAG --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "$TAG is already published: raise packaging/cosmo-remix/VERSION"; exit 1
+          elif gh release view $TAG >/dev/null 2>&1; then
+            gh release upload $TAG dist/* --clobber
+          else
+            gh release create $TAG dist/* --draft --target "$GITHUB_SHA" \
+              --title "RB Cosmo Remix $COSMO_REMIX_VERSION (RofLoxBox $RB_VERSION)" \
+              --notes-file packaging/cosmo-remix/RELEASE_NOTES.md
+          fi

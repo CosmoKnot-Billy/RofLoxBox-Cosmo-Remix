@@ -4,34 +4,35 @@
 # next to the official RofLoxBox.app. Both use the same library
 # (~/Library/Application Support/RofLoxBox); don't run both at once.
 #   --install  also copies it to /Applications (replacing an older Cosmo Remix)
+#   --dist     for a release: runs on Apple Silicon and Intel Macs, and is
+#              packed into a .dmg and .zip in target/dist/
 set -eu
 INSTALL="${1:-}"
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=11.0
 NAME="RB Cosmo Remix"
-# Two versions: Cosmo Remix's own (packaging/cosmo-remix/VERSION, bumped by
-# hand: 1.1 for fixes, 2.0 for a new feature) and the RofLoxBox it's built
-# on (roflox's version at the last upstream/main merged in, counted like
-# scripts/version.sh).
-COSMO_REMIX_VERSION=$(cat packaging/cosmo-remix/VERSION)
-RB_VERSION=""
-if BASE=$(git merge-base HEAD upstream/main 2>/dev/null); then
-    set -f
-    set -- .
-    for path in $(grep -v '^#' scripts/not-the-app.txt); do
-        set -- "$@" ":(exclude)$path"
-    done
-    set +f
-    RB_VERSION="0.$(($(git rev-list --count "$BASE" -- "$@") + 3)).0"
-fi
+. scripts/cosmo-version.sh
 VERSION="$COSMO_REMIX_VERSION"
-export COSMO_REMIX_VERSION RB_VERSION
-cargo build --release -p rofloxbox-app
+TARGETS=""
+if [ "$INSTALL" = "--dist" ]; then
+    TARGETS="aarch64-apple-darwin x86_64-apple-darwin"
+fi
+BINARIES=target/release/rofloxbox-app
+if [ -n "$TARGETS" ]; then
+    BINARIES=""
+    for target in $TARGETS; do
+        cargo build --release -p rofloxbox-app --target "$target"
+        BINARIES="$BINARIES target/$target/release/rofloxbox-app"
+    done
+else
+    cargo build --release -p rofloxbox-app
+fi
 DIST=target/dist
 APP="$DIST/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/rofloxbox-app "$APP/Contents/MacOS/RofLoxBox"
+# shellcheck disable=SC2086
+lipo -create -output "$APP/Contents/MacOS/RofLoxBox" $BINARIES
 cp packaging/cosmo-remix/CosmoRemix.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -59,4 +60,15 @@ if [ "$INSTALL" = "--install" ]; then
     rm -rf "/Applications/$NAME.app"
     cp -R "$APP" /Applications/
     echo "Installed /Applications/$NAME.app"
+fi
+if [ "$INSTALL" = "--dist" ]; then
+    FILE=$DIST/RB-Cosmo-Remix-$VERSION-macos
+    STAGE=$(mktemp -d)
+    trap 'rm -rf "$STAGE"' EXIT
+    cp -R "$APP" "$STAGE/"
+    ln -s /Applications "$STAGE/Applications"
+    rm -f "$FILE.dmg" "$FILE.zip"
+    hdiutil create -volname "$NAME $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$FILE.dmg" >/dev/null
+    ditto -c -k --keepParent "$APP" "$FILE.zip"
+    echo "$FILE.dmg"
 fi

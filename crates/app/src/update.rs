@@ -1,11 +1,11 @@
-//! Looking for a newer release on GitHub, in the background: versions are
-//! 0.<number of commits>.0 and releases are tagged v0.<n>.0.
+//! Looking for a newer release on GitHub, in the background. Cosmo Remix
+//! releases are tagged v1.0, v1.1, … (packaging/cosmo-remix/VERSION).
 
 use std::sync::mpsc::{Receiver, channel};
 
 /// Where releases are published.
-const LATEST: &str = "https://api.github.com/repos/roflox/RofLoxBox/releases/latest";
-pub const RELEASES_PAGE: &str = "https://github.com/roflox/RofLoxBox/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/CosmoKnot-Billy/RofLoxBox-Cosmo-Remix/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/CosmoKnot-Billy/RofLoxBox-Cosmo-Remix/releases/latest";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -84,10 +84,10 @@ fn fetch_latest() -> Result<Release, String> {
     Ok(Release { version: tag.trim_start_matches('v').to_owned(), url: url.to_owned() })
 }
 
-/// The commit count in a version: 0.<n>.0, or 0.<n>.0-dev (what an
+/// A version's parts, for comparing: 1.1, or 0.<n>.0-dev (what an
 /// uncommitted build will become).
-fn number(version: &str) -> Option<u64> {
-    version.trim_start_matches('v').split('.').nth(1)?.parse().ok()
+fn number(version: &str) -> Option<Vec<u64>> {
+    version.trim_start_matches('v').split('-').next()?.split('.').map(|p| p.parse().ok()).collect()
 }
 
 /// Whether `latest` is newer than `current`.
@@ -111,5 +111,8 @@ mod tests {
         assert!(!is_newer("0.36.0", "0.36.0-dev"));
         assert!(is_newer("0.37.0", "0.36.0-dev"));
         assert!(!is_newer("garbage", "0.1.0"));
+        assert!(is_newer("v1.1", "1.0"));
+        assert!(is_newer("2.0", "1.9"));
+        assert!(!is_newer("v1.0", "1.0"));
     }
 }

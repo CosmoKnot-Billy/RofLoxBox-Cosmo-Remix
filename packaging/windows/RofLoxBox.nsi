@@ -14,7 +14,12 @@ Unicode true
 !ifndef NUMBER
   !define NUMBER "${VERSION}"
 !endif
-!define NAME "RofLoxBox"
+!ifndef NAME
+  !define NAME "RofLoxBox"
+!endif
+!ifndef ICON
+  !define ICON "..\icons\RofLoxBox.ico"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NAME}"
 
 Name "${NAME}"
@@ -31,8 +36,8 @@ VIAddVersionKey "FileVersion" "${NUMBER}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "GPL-3.0"
 
-!define MUI_ICON "..\icons\RofLoxBox.ico"
-!define MUI_UNICON "..\icons\RofLoxBox.ico"
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 ; Started by way of Explorer: as the user, not with the installer's admin
 ; rights (Windows lets nothing be dragged from Explorer onto a program
 ; running as admin).

@@ -10,12 +10,18 @@ use std::process::Command;
 fn main() {
     version();
     check_tours();
-    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/icons/RofLoxBox.ico");
+    println!("cargo:rerun-if-env-changed=COSMO_REMIX_VERSION");
+    let icon = if std::env::var_os("COSMO_REMIX_VERSION").is_some() {
+        "../../packaging/cosmo-remix/CosmoRemix.ico"
+    } else {
+        "../../packaging/icons/RofLoxBox.ico"
+    };
+    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join(icon);
     println!("cargo:rerun-if-changed={}", ico.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let ico = ico.canonicalize().expect("packaging/icons/RofLoxBox.ico");
+    let ico = ico.canonicalize().expect("the app icon");
     let rc = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("icon.rc");
     let path = ico.display().to_string().replace('\\', "/");
     std::fs::write(&rc, format!("1 ICON \"{path}\"\n")).expect("writing icon.rc");
