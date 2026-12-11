@@ -40,6 +40,15 @@ const STEM_RELEASE_SECS: f64 = 0.15;
 const MAX_SCRATCH_SPEED: f64 = 8.0;
 /// The screen guesses the position at most this far past the last buffer.
 const MAX_EXTRAPOLATION_SECS: f64 = 0.05;
+/// How far before the track's first frame the playhead can be moved (the
+/// waveform dragged, the jog turned, searched): silence, until playback
+/// reaches the track.
+pub const LEAD_IN_SECS: f64 = 10.0;
+
+/// [`LEAD_IN_SECS`] in frames at `rate`, as the lowest position (negative).
+fn lead_in(rate: u32) -> f64 {
+    -LEAD_IN_SECS * f64::from(rate)
+}
 
 /// How samples between the source frames are computed when the speed or
 /// sample rate differs from the original.
@@ -1041,8 +1050,8 @@ impl Mixer {
             Command::Seek { deck, seconds } => {
                 let d = &mut self.decks[deck];
                 if let Some(audio) = &d.audio {
-                    d.position =
-                        (seconds * f64::from(audio.sample_rate)).clamp(0.0, audio.frames() as f64);
+                    d.position = (seconds * f64::from(audio.sample_rate))
+                        .clamp(lead_in(audio.sample_rate), audio.frames() as f64);
                     d.target = d.held.then_some(d.position);
                 }
             }
@@ -1062,7 +1071,7 @@ impl Mixer {
                 let d = &mut self.decks[deck];
                 if let Some(audio) = &d.audio {
                     d.position = (d.position + seconds * f64::from(audio.sample_rate))
-                        .clamp(0.0, audio.frames() as f64);
+                        .clamp(lead_in(audio.sample_rate), audio.frames() as f64);
                     d.target = d.held.then_some(d.position);
                 }
             }
@@ -1111,7 +1120,7 @@ impl Mixer {
                         d.position = (d.position + wrapped - target).clamp(start, end);
                         target = wrapped;
                     }
-                    let target = target.clamp(0.0, end);
+                    let target = target.clamp(lead_in(audio.sample_rate), end);
                     let lag = MAX_SCRATCH_SPEED * MAX_JOG_LAG_SECS * rate;
                     d.position = d.position.clamp(target - lag, target + lag);
                     d.target = Some(target);
@@ -1986,6 +1995,7 @@ impl Offline {
 /// slipping): false, and nothing done, otherwise.
 fn move_buffer(deck: &mut DeckState, frames: f64, rate: f64) -> bool {
     let Some(length) = deck.audio.as_ref().map(|a| a.frames() as f64) else { return true };
+    let first = deck.audio.as_ref().map_or(0.0, |a| lead_in(a.sample_rate));
     let Some(step) = deck.audio.as_ref().map(|a| f64::from(a.sample_rate) / rate) else {
         return true;
     };
@@ -2014,7 +2024,7 @@ fn move_buffer(deck: &mut DeckState, frames: f64, rate: f64) -> bool {
             position = start + (position - end) % (end - start);
         }
         position = take_jump(deck, deck.position, position);
-        position = position.max(0.0);
+        position = position.max(first);
         if position >= length {
             position = length;
             deck.playing = false;
@@ -2024,7 +2034,7 @@ fn move_buffer(deck: &mut DeckState, frames: f64, rate: f64) -> bool {
         deck.velocity = 0.0;
     }
     // As frame by frame: noted before the last frame moved it.
-    deck.shadow = (deck.position - deck.velocity).max(0.0);
+    deck.shadow = (deck.position - deck.velocity).max(first);
     deck.was_slipping = false;
     true
 }
@@ -2059,7 +2069,8 @@ fn advance(deck: &mut DeckState, frames: f64) {
     if deck.velocity > 0.0 {
         deck.position = take_jump(deck, before, deck.position);
     }
-    deck.position = deck.position.max(0.0);
+    let first = deck.audio.as_ref().map_or(0.0, |a| lead_in(a.sample_rate));
+    deck.position = deck.position.max(first);
     if deck.position >= frames {
         deck.position = frames;
         deck.playing = false;
@@ -2182,6 +2193,31 @@ mod tests {
         let mut out = vec![0f32; 800 * 2];
         mixer.render(&mut out, 2);
         assert!((position(&shared, 2) - 1.0).abs() < 1e-3, "{}", position(&shared, 2));
+    }
+
+    /// The playhead moves into a lead-in before the track (as far as
+    /// [`LEAD_IN_SECS`]), plays silence there and runs on into the track.
+    #[test]
+    fn the_playhead_moves_before_the_start_and_plays_into_the_track() {
+        let (mut mixer, mut tx, shared) = mixer(1_000);
+        let audio = Arc::new(TrackAudio::new(1_000, vec![0.1; 10_000 * 2]));
+        tx.push(Command::Load { deck: 0, audio }).unwrap();
+        tx.push(Command::Shift { deck: 0, seconds: -0.5 }).unwrap();
+        let mut out = vec![0f32; 100 * 2];
+        mixer.render(&mut out, 2);
+        assert!((position(&shared, 0) + 0.5).abs() < 1e-3, "{}", position(&shared, 0));
+        tx.push(Command::Shift { deck: 0, seconds: -100.0 }).unwrap();
+        mixer.render(&mut out, 2);
+        assert!((position(&shared, 0) + LEAD_IN_SECS).abs() < 1e-3, "{}", position(&shared, 0));
+        tx.push(Command::Seek { deck: 0, seconds: -0.2 }).unwrap();
+        tx.push(Command::SetPlaying { deck: 0, playing: true }).unwrap();
+        mixer.render(&mut out, 2);
+        assert!(out.iter().all(|&s| s == 0.0), "silence before the track");
+        for _ in 0..2 {
+            mixer.render(&mut out, 2);
+        }
+        assert!((position(&shared, 0) - 0.1).abs() < 0.01, "{}", position(&shared, 0));
+        assert!(out.iter().any(|&s| s != 0.0), "the track once there");
     }
 
     /// Slip: while the record is held, where the track would be runs on
