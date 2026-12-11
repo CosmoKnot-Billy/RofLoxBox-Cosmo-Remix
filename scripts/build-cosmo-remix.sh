@@ -5,10 +5,27 @@
 # (~/Library/Application Support/RofLoxBox); don't run both at once.
 #   --install  also copies it to /Applications (replacing an older Cosmo Remix)
 set -eu
+INSTALL="${1:-}"
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=11.0
-VERSION=$(scripts/version.sh)
 NAME="RB Cosmo Remix"
+# Two versions: Cosmo Remix's own (packaging/cosmo-remix/VERSION, bumped by
+# hand: 1.1 for fixes, 2.0 for a new feature) and the RofLoxBox it's built
+# on (roflox's version at the last upstream/main merged in, counted like
+# scripts/version.sh).
+COSMO_REMIX_VERSION=$(cat packaging/cosmo-remix/VERSION)
+RB_VERSION=""
+if BASE=$(git merge-base HEAD upstream/main 2>/dev/null); then
+    set -f
+    set -- .
+    for path in $(grep -v '^#' scripts/not-the-app.txt); do
+        set -- "$@" ":(exclude)$path"
+    done
+    set +f
+    RB_VERSION="0.$(($(git rev-list --count "$BASE" -- "$@") + 3)).0"
+fi
+VERSION="$COSMO_REMIX_VERSION"
+export COSMO_REMIX_VERSION RB_VERSION
 cargo build --release -p rofloxbox-app
 DIST=target/dist
 APP="$DIST/$NAME.app"
@@ -38,7 +55,7 @@ PLIST
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 echo "Built $APP ($VERSION)"
-if [ "${1:-}" = "--install" ]; then
+if [ "$INSTALL" = "--install" ]; then
     rm -rf "/Applications/$NAME.app"
     cp -R "$APP" /Applications/
     echo "Installed /Applications/$NAME.app"

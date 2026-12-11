@@ -37,6 +37,16 @@ mod waveform;
 mod waveform_look;
 mod widgets;
 
+/// "RB Cosmo Remix 1.0 (RofLoxBox 0.44.0)" when built by
+/// scripts/build-cosmo-remix.sh, else roflox's "RofLoxBox 0.54.0".
+fn window_title() -> String {
+    match (option_env!("COSMO_REMIX_VERSION"), option_env!("RB_VERSION")) {
+        (Some(mine), Some(rb)) if !rb.is_empty() => format!("RB Cosmo Remix {mine} (RofLoxBox {rb})"),
+        (Some(mine), _) => format!("RB Cosmo Remix {mine}"),
+        _ => format!("{APP_NAME} {VERSION}"),
+    }
+}
+
 /// The app icon for the window, taskbar and Dock: Cosmo Remix's
 /// (packaging/cosmo-remix; roflox's is packaging/icon.svg).
 fn window_icon() -> eframe::egui::IconData {
@@ -47,7 +57,7 @@ fn window_icon() -> eframe::egui::IconData {
 fn main() -> eframe::Result {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 920.0])
-        .with_title(format!("{APP_NAME} {VERSION}"))
+        .with_title(window_title())
         .with_icon(window_icon());
     // Test aid: start in full screen.
     if std::env::var_os("ROFLOXBOX_FULLSCREEN").is_some() {
