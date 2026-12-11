@@ -10,6 +10,11 @@ RofLoxBox. If you just want the app, get
 [support roflox](https://buymeacoffee.com/roflox). His updates are pulled
 into this fork.
 
+## Download
+
+**[Download the latest RB Cosmo Remix](https://github.com/CosmoKnot-Billy/RofLoxBox-Cosmo-Remix/releases/latest)**
+for Mac, Windows or Linux. Windows and Linux builds are untested.
+
 ## What this fork adds
 
 Changed from RofLoxBox since December 2026:
