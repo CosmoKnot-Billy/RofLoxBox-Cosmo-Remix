@@ -19,7 +19,7 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-15
+    runs-on: macos-15-intel  # Apple Silicon runners were never free; this one builds both
     steps:
       - uses: actions/checkout@v4
         with:
