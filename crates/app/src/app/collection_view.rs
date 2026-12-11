@@ -579,16 +579,21 @@ impl RofLoxBoxApp {
         self.auto_cue_undo = (!before.is_empty()).then_some(before);
     }
 
-    /// Works out auto cue rules from how the tracks are cued by hand, in
-    /// the background (a second or two for thousands of tracks).
-    fn suggest_rules(&mut self) {
+    /// Works out auto cue rules from how the tracks (all, or one
+    /// playlist's) are cued by hand, in the background (a second or two for
+    /// thousands of tracks).
+    fn suggest_rules(&mut self, playlist: Option<u32>) {
         if self.collection_view.suggesting.is_some() {
             return;
         }
+        let only: Option<std::collections::HashSet<u32>> = playlist
+            .and_then(|id| self.collection.node(id))
+            .map(|n| n.tracks.iter().copied().collect());
         let tracks: Vec<_> = self
             .collection
             .tracks
             .iter()
+            .filter(|t| only.as_ref().is_none_or(|ids| ids.contains(&t.id)))
             .map(|t| (t.clone(), t.beats(t.duration.max(1.0) + 1.0)))
             .collect();
         let limit = self.config.prefs.memory_points_limit;
@@ -1634,7 +1639,7 @@ impl RofLoxBoxApp {
             .clicked()
         {
             ui.close();
-            self.suggest_rules();
+            self.suggest_rules(None);
         }
         // Serato's libraries found here (the Music folder's, each drive's),
         // or one picked.
@@ -2558,6 +2563,17 @@ impl RofLoxBoxApp {
                                 .pick_folder();
                         }
                     });
+                    if ui
+                        .button("Suggest auto cue rules from this playlist")
+                        .on_hover_text(
+                            "Offers auto cue rules that fit how this playlist's tracks are cued \
+                             by hand",
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.suggest_rules(Some(id));
+                    }
                     ui.separator();
                 }
                 if kind == NodeKind::Folder {
