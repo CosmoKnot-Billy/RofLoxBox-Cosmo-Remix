@@ -235,6 +235,8 @@ pub struct RofLoxBoxApp {
     stream_out: stream_output::StreamOutput,
     /// Hot cue pads held with the mouse, for gate mode.
     pad_held: [[Option<DeckAction>; HOT_CUES]; DECKS],
+    timing_end: Option<Instant>,
+    timing_settings: Option<[f64; 5]>,
     seconds_visible: f64,
     /// Sections and cues being moved by hand on a scrolling waveform.
     waveform_handles: waveform_handles::WaveformHandles,
@@ -399,6 +401,8 @@ impl RofLoxBoxApp {
             history_tick: Instant::now(),
             stream_out: Default::default(),
             pad_held: [[None; HOT_CUES]; DECKS],
+            timing_end: None,
+            timing_settings: None,
             seconds_visible: keyboard::DEFAULT_SECONDS_VISIBLE,
             status: None,
             auto_cue_undo: None,
@@ -502,6 +506,7 @@ impl RofLoxBoxApp {
             app.explorer.open = true;
             app.open_explorer_folder(folder.into());
         }
+        app.controller.jog_fix = std::env::var_os("JOG_FIX").is_some();
         // Not on test runs (screenshots, autoplay): no network then.
         // (Test aid ROFLOXBOX_UPDATE_AS=<version>: checks as that version.)
         let test_update = std::env::var_os("ROFLOXBOX_UPDATE_AS").is_some();
@@ -1799,6 +1804,10 @@ fn exit_now() -> ! {
 
 impl eframe::App for RofLoxBoxApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        use rofloxbox_audio::timing::{ms, note};
+        let frame_start = Instant::now();
+        // From the end of the last update: putting the picture on screen.
+        let outside = self.timing_end.map_or(0.0, ms);
         let performing = self.mode == mix_editor::Mode::Performance;
         if performing {
             self.edit_view.stop_playing();
@@ -1856,9 +1865,11 @@ impl eframe::App for RofLoxBoxApp {
                 self.autoplay = false;
             }
         }
+        let before = ms(frame_start);
         for event in self.controller.poll() {
             self.apply_event(event, ctx);
         }
+        let polled = ms(frame_start);
         self.save_track_edits();
         self.track_history();
         self.write_now_playing();
@@ -1868,7 +1879,9 @@ impl eframe::App for RofLoxBoxApp {
         self.poll_usb(ctx);
         self.poll_replay(ctx);
         self.poll_set_report(ctx);
+        let ports = Instant::now();
         self.check_controllers(ctx);
+        let ports = ms(ports);
         self.follow_controller_views();
         self.save_session(false);
         self.finish_doubles();
@@ -1882,10 +1895,20 @@ impl eframe::App for RofLoxBoxApp {
         let adjusting = self.decks.iter().enumerate().filter(|(_, d)| d.loop_adjust.is_some());
         self.controller.bypass_jog(adjusting.fold(0, |bits, (i, _)| bits | 1 << i));
         let modes: Vec<PadMode> = self.decks.iter().map(|d| d.pad_mode).collect();
+        let lights = Instant::now();
         self.controller.send_feedback(
             |f| values.get(&f).copied().unwrap_or(0),
             |deck| modes.get(deck).copied().unwrap_or_default(),
         );
+        let lights = ms(lights);
+        let (messages, sent) = self.controller.timing;
+        if sent > 8 || lights > 3.0 {
+            note("lights", [lights, sent as f64, 0.0, 0.0, 0.0]);
+        }
+        if ports > 3.0 {
+            note("ports", [ports, 0.0, 0.0, 0.0, 0.0]);
+        }
+        let prepared = ms(frame_start);
 
         let busy = self
             .engine
@@ -2025,6 +2048,21 @@ impl eframe::App for RofLoxBoxApp {
             self.add_music(files);
         }
         self.handle_screenshot(ctx);
+        // Timing test: every slow frame, and every one that took in messages.
+        let whole = ms(frame_start);
+        if whole + outside > 40.0 || messages > 0 {
+            note("frame", [outside, before, polled, prepared, whole]);
+        }
+        let modes: [f64; DECKS] = std::array::from_fn(|d| {
+            let deck = &self.decks[d];
+            f64::from(u8::from(deck.vinyl)) + 2.0 * f64::from(u8::from(deck.sync))
+        });
+        let settings = [modes[0], modes[1], self.seconds_visible, f64::from(u8::from(self.controller.jog_fix)), DECKS as f64];
+        if self.timing_settings != Some(settings) {
+            self.timing_settings = Some(settings);
+            note("settings", settings);
+        }
+        self.timing_end = Some(Instant::now());
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -2250,7 +2288,19 @@ impl RofLoxBoxApp {
         let mut start = None;
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(crate::APP_NAME).on_hover_text(format!("Version {}", crate::VERSION));
+                ui.heading("JOG TEST").on_hover_text(format!("Version {}", crate::VERSION));
+                ui.checkbox(&mut self.controller.jog_fix, "Jog fix")
+                    .on_hover_text("Try the wheel with this off, then on");
+                match rofloxbox_audio::timing::file() {
+                    Some(file) => {
+                        if ui.button("Show timing file").clicked() {
+                            collection_view::reveal(file);
+                        }
+                    }
+                    None => {
+                        ui.colored_label(Color32::RED, "No timing file: unzip the app first");
+                    }
+                }
                 if let Some(release) = self.update.offer.clone() {
                     let green = |text: String| RichText::new(text).color(Color32::from_rgb(110, 200, 110));
                     if self.update.installing() {

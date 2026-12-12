@@ -59,6 +59,20 @@ fn window_icon() -> eframe::egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    // Timing test: the file next to the app, else with the app's data.
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.to_path_buf()));
+    let folders: Vec<_> = beside.into_iter().chain([config::data_dir()]).collect();
+    rofloxbox_audio::timing::start(
+        &folders,
+        &format!(
+            "{} | {} {}\n\
+             midi: kind(1 on, 0 off, 2 turn) channel number value | hold/jogmove/nudge/shift/syncshift/settle/play: deck value\n\
+             audioN: held coasting following bending playing | audiogap: ms frames | lights: ms sent | ports: ms\n\
+             frame: ms since the last one ended, then at: before-midi after-midi before-drawing end\n\
+             settings: deck1 deck2 (1 vinyl + 2 sync), zoom seconds, fix, decks",
+            window_title(), std::env::consts::OS, std::env::consts::ARCH
+        ),
+    );
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 920.0])
         .with_title(window_title())

@@ -13,6 +13,7 @@ mod resample;
 mod session;
 mod stems;
 mod stretch;
+pub mod timing;
 
 pub use decode::{
     BandSplit, Frames, TrackAudio, band_waveform, band_waveform_at, decode_file, peak_waveform,

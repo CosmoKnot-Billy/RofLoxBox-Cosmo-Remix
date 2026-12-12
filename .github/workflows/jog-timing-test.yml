@@ -1,0 +1,32 @@
+# A Windows test copy from the branch jog-timing-test: no release.
+name: Jog timing test
+on:
+  push:
+    branches: [jog-timing-test]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows:
+    runs-on: windows-2022
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: git fetch https://github.com/roflox/RofLoxBox main:refs/remotes/upstream/main
+      - run: |
+          . scripts/cosmo-version.sh
+          cargo build --release -p rofloxbox-app
+          mkdir -p "out/Cosmo JOG TEST"
+          cp target/release/rofloxbox-app.exe "out/Cosmo JOG TEST/Cosmo JOG TEST.exe"
+          cp jog-test-readme.txt "out/Cosmo JOG TEST/READ ME FIRST.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cosmo-JOG-TEST-windows
+          path: out/

@@ -31,6 +31,10 @@ pub struct Controller {
     /// Last value sent per (status, number), so only changes are sent.
     sent: HashMap<(u8, u8), u8>,
     pub log: VecDeque<String>,
+    /// Timing test: touching the jog no longer sends every light again.
+    pub jog_fix: bool,
+    /// Messages taken in since the last frame, and lights sent this frame.
+    pub timing: (usize, usize),
     pub error: Option<String>,
     pub notice: Option<String>,
 }
@@ -251,9 +255,26 @@ impl Controller {
     /// rather than once per screen refresh. Off while learning.
     fn install_jog(&mut self) {
         let Some(input) = self.input.as_ref() else { return };
+        // Timing test: every message passes here, so all are noted.
+        let seen = |message: &MidiMessage, fast: bool| {
+            let (kind, channel, number, value) = match *message {
+                MidiMessage::NoteOn { channel, note, velocity } => (1.0, channel, note, velocity),
+                MidiMessage::NoteOff { channel, note } => (0.0, channel, note, 0),
+                MidiMessage::ControlChange { channel, control, value } => (2.0, channel, control, value),
+                MidiMessage::PitchBend { channel, .. } => (3.0, channel, 0, 0),
+            };
+            rofloxbox_audio::timing::note(
+                if fast { "midi-fast" } else { "midi" },
+                [kind, f64::from(channel) + 1.0, f64::from(number), f64::from(value), 0.0],
+            );
+        };
+        let noted: rofloxbox_control::FastPath = Box::new(move |message| {
+            seen(message, false);
+            false
+        });
         let sender = self.jog.clone().filter(|_| self.learner.is_none() && !self.learning_shift);
         let Some(sender) = sender else {
-            input.set_fast_path(None);
+            input.set_fast_path(Some(noted));
             return;
         };
         // (channel 0–15, controller, deck, encoding) of every jog bend control.
@@ -277,11 +298,11 @@ impl Controller {
             })
             .collect();
         if jogs.is_empty() {
-            input.set_fast_path(None);
+            input.set_fast_path(Some(noted));
             return;
         }
         let bypass = self.jog_bypass.clone();
-        input.set_fast_path(Some(Box::new(move |message| {
+        let direct = move |message: &MidiMessage| {
             let MidiMessage::ControlChange { channel, control, value } = *message else {
                 return false;
             };
@@ -302,6 +323,11 @@ impl Controller {
                 sender.send(deck, steps);
             }
             true
+        };
+        input.set_fast_path(Some(Box::new(move |message| {
+            let fast = direct(message);
+            seen(message, fast);
+            fast
         })));
     }
 
@@ -311,6 +337,7 @@ impl Controller {
         let messages: Vec<MidiMessage> =
             self.input.as_ref().map(|i| i.messages().collect()).unwrap_or_default();
         let mut events = Vec::new();
+        self.timing.0 = messages.len();
         for message in messages {
             self.log.push_front(format!("{message:?}"));
             self.log.truncate(LOG_LINES);
@@ -357,14 +384,19 @@ impl Controller {
             // A pressed button may change lights itself (a pad with Shift
             // darkens, expecting its hot cue deleted): every light is sent
             // again, as it should be. A turned knob only its own.
+            let translated = self.translator.translate(message);
+            let jog = translated
+                .iter()
+                .any(|e| matches!(e.action, Action::Deck(_, DeckAction::JogTouch)));
             match message {
+                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } if self.jog_fix && jog => {}
                 MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } => self.sent.clear(),
                 MidiMessage::ControlChange { channel, control, .. } => {
                     self.sent.remove(&(0xb0 | (channel & 0x0f), control));
                 }
                 _ => {}
             }
-            events.extend(self.translator.translate(message));
+            events.extend(translated);
         }
         events
     }
@@ -377,6 +409,7 @@ impl Controller {
         value: impl Fn(Feedback) -> u8,
         pad_mode: impl Fn(usize) -> PadMode,
     ) {
+        self.timing.1 = 0;
         let Some(output) = self.output.as_mut() else { return };
         let shift = self.translator.shift_held();
         let lights = self.translator.mapping().lights(shift, pad_mode);
@@ -390,6 +423,7 @@ impl Controller {
             if self.sent.get(&(status, number)) != Some(&v) {
                 self.sent.insert((status, number), v);
                 output.send(&[status, number, v]);
+                self.timing.1 += 1;
             }
         }
     }

@@ -590,6 +590,20 @@ impl Engine {
 
     /// Queues a command; returns `false` if the queue is full.
     pub fn send(&mut self, command: Command) -> bool {
+        let yes = |on: bool| f64::from(u8::from(on));
+        let seen = match &command {
+            Command::Hold { deck, held } => Some(("hold", *deck, yes(*held))),
+            Command::JogMove { deck, seconds } => Some(("jogmove", *deck, *seconds)),
+            Command::SetNudge { deck, amount } => Some(("nudge", *deck, *amount)),
+            Command::Shift { deck, seconds } => Some(("shift", *deck, *seconds)),
+            Command::SyncShift { deck, seconds } => Some(("syncshift", *deck, *seconds)),
+            Command::Settle { deck } => Some(("settle", *deck, 0.0)),
+            Command::SetPlaying { deck, playing } => Some(("play", *deck, yes(*playing))),
+            _ => None,
+        };
+        if let Some((name, deck, value)) = seen {
+            crate::timing::note(name, [deck as f64 + 1.0, value, 0.0, 0.0, 0.0]);
+        }
         self.commands.push(command).is_ok()
     }
 
@@ -781,6 +795,8 @@ struct DeckState {
 
 struct Mixer {
     rate: f64,
+    timing_state: [[bool; 5]; DECKS],
+    timing_last: Option<std::time::Instant>,
     /// Jog movement from the MIDI thread.
     jog: Option<rtrb::Consumer<JogEvent>>,
     /// Frames rendered so far: the clock jog speed is measured against.
@@ -1001,6 +1017,8 @@ impl Mixer {
             color_on: true,
             color_kind: ColorFxKind::Filter,
             beat_fx: BeatFx::new(rate),
+            timing_state: [[false; 5]; DECKS],
+            timing_last: None,
             sampler: std::array::from_fn(|_| SamplerVoice::default()),
             sampler_volume: 0.8,
             commands,
@@ -1478,6 +1496,19 @@ impl Mixer {
             session.block(now, frames);
         }
         self.apply_jog(frames);
+        // Timing test: when the deck's state changes as heard.
+        for (i, d) in self.decks.iter().enumerate() {
+            let state = [d.held, d.coasting, d.target.is_some(), d.jog_bend != 0.0 || d.nudge != 0.0, d.playing];
+            if state != self.timing_state[i] {
+                self.timing_state[i] = state;
+                let on = state.map(|s| f64::from(u8::from(s)));
+                crate::timing::note(["audio1", "audio2", "audio3", "audio4"][i.min(3)], on);
+            }
+        }
+        let gap = self.timing_last.replace(std::time::Instant::now()).map_or(0.0, crate::timing::ms);
+        if gap > 2.0 * frames as f64 * 1000.0 / self.rate + 5.0 {
+            crate::timing::note("audiogap", [gap, frames as f64, 0.0, 0.0, 0.0]);
+        }
         let xfade = crossfader_gains(self.crossfader, self.crossfader_curve);
         let master_gain = fader_gain(self.master) * 1.25;
         let headphone_gain = fader_gain(self.headphone_volume) * 1.25;
