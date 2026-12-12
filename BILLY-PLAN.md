@@ -55,6 +55,12 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
+- **Slim decks in 4-deck mode need tightening** (Billy, Dec 12, screenshot).
+  Each slim deck keeps its full width and a tall empty strip above the title;
+  hot cues A-H sit in two far-apart columns; the jog ring and CUE/play float
+  far from the rest; the mixer in the middle is wide with gaps. Make 4-deck
+  slim use the space: shorter rows, cues closer to the jog, narrower decks.
+
 - **One-click update on Linux** (Mac and Windows have it from 0.2; the
   Windows one is untested on a real PC). Linux still opens the download page.
 - **Dead space in the UI** (Billy, Dec 11): his main problem with the UI. Next focus after the slim modes: go through every panel and remove or fill empty areas.
