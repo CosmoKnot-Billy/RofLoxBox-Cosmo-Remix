@@ -2713,20 +2713,30 @@ impl RofLoxBoxApp {
         let deck_width = ((ui.available_width() - fixed_total - gaps) / flexible).max(240.0);
         let height = ui.available_height();
         let editing = self.editing_layout;
+        let slim = self.config.prefs.deck_size != crate::config::DeckSize::Normal && !editing;
         let mut moved = None;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             for column in &columns {
                 let width = fixed(column).unwrap_or(deck_width);
-                ui.allocate_ui_with_layout(
-                    vec2(width, height),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(width);
-                        ui.spacing_mut().item_spacing.y = GAP;
-                        self.screen_column(ui, column, width, height, editing, &mut moved);
-                    },
-                );
+                let mut draw = |ui: &mut Ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = GAP;
+                    self.screen_column(ui, column, width, height, editing, &mut moved);
+                };
+                let layout = Layout::top_down(Align::Min);
+                if !slim {
+                    ui.allocate_ui_with_layout(vec2(width, height), layout, draw);
+                    continue;
+                }
+                // Exactly this wide, even when a slim deck's one line of
+                // numbers needs more: the mixer must not slide as they change.
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+                let clip = ui.clip_rect();
+                let x = rect.expand(GAP / 2.0).x_range().intersection(clip.x_range());
+                ui.set_clip_rect(egui::Rect::from_x_y_ranges(x, clip.y_range()));
+                draw(&mut ui);
             }
         });
         if let Some((block, target, edge)) = moved {
