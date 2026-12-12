@@ -22,10 +22,17 @@ const START: f32 = 0.75 * PI;
 /// `f32` bits; 1.0 turns a knob through its whole range in 200 points of
 /// scrolling, about four wheel notches.
 static KNOB_SCROLL: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+/// The same for faders (Preferences → Mixer): 0.4 by default.
+static FADER_SCROLL: AtomicU32 = AtomicU32::new(0x3ecc_cccd); // 0.4
 
 /// Sets how far scrolling over a knob turns it; 0 turns scrolling off.
 pub fn set_knob_scroll(sensitivity: f32) {
     KNOB_SCROLL.store(sensitivity.max(0.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Sets how far scrolling over a fader moves it; 0 turns scrolling off.
+pub fn set_fader_scroll(sensitivity: f32) {
+    FADER_SCROLL.store(sensitivity.max(0.0).to_bits(), Ordering::Relaxed);
 }
 
 /// A rotary knob. Drag up/down or scroll over it to turn (hold Shift for
@@ -132,11 +139,11 @@ fn natural_scrolling() -> bool {
     false
 }
 
-/// The mouse wheel over a widget as a share of its whole range (the knobs'
-/// sensitivity; Shift for fine). The widget takes the scroll, so a list or
+/// The mouse wheel over a fader as a share of its whole range (the fader
+/// sensitivity in Preferences; Shift for fine). The widget takes the scroll, so a list or
 /// panel around it stays put. 0.0 when the pointer is elsewhere.
 fn wheel_share(ui: &Ui, response: &Response) -> f32 {
-    let sensitivity = f32::from_bits(KNOB_SCROLL.load(Ordering::Relaxed));
+    let sensitivity = f32::from_bits(FADER_SCROLL.load(Ordering::Relaxed));
     if !response.hovered() || sensitivity <= 0.0 {
         return 0.0;
     }

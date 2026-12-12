@@ -409,12 +409,12 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
             hz(ui, &mut p.eq_high_hz, "HI", 3_000.0..=16_000.0);
         }
     });
-    section(ui, "Knobs", "Scroll over a knob to turn it; hold Shift for fine steps.", |ui| {
-        ui.add(
-            egui::Slider::new(&mut p.knob_scroll, 0.0..=4.0)
-                .text("Scroll sensitivity")
-                .custom_formatter(|v, _| if v == 0.0 { "Off".into() } else { format!("{v:.2}×") }),
-        );
+    section(ui, "Knobs and faders", "Scroll over a knob or fader to move it; hold Shift for fine steps.", |ui| {
+        let sensitivity = |v: f64, _: std::ops::RangeInclusive<usize>| {
+            if v == 0.0 { "Off".to_owned() } else { format!("{v:.2}×") }
+        };
+        ui.add(egui::Slider::new(&mut p.knob_scroll, 0.0..=4.0).text("Knob scroll sensitivity").custom_formatter(sensitivity));
+        ui.add(egui::Slider::new(&mut p.fader_scroll, 0.0..=4.0).text("Fader scroll sensitivity").custom_formatter(sensitivity));
     });
     section(ui, "Master Limiter", "", |ui| {
         ui.checkbox(&mut p.limiter, "Soften peaks before they clip");
@@ -432,6 +432,7 @@ pub fn mixer_prefs(ui: &mut Ui, p: &mut Preferences) -> bool {
         p.iso_high_hz = defaults.iso_high_hz;
         p.limiter = defaults.limiter;
         p.knob_scroll = defaults.knob_scroll;
+        p.fader_scroll = defaults.fader_scroll;
     }
     *p != before
 }
