@@ -6,6 +6,9 @@ git: explain in plain words, one new term at a time.
 ## Branches
 - `main` = roflox's copy (comes from `upstream`). Never work on it.
 - `cosmo-remix` = Billy's version, public on GitHub. Work happens here.
+- **One line of work** (Dec 12): everything, including Billy's own app, is built
+  from `cosmo-remix`. The old private `stream` branch is gone: never recreate
+  it or merge into it. Features for other apps are plain files and settings here.
 - A feature roflox might take gets its own branch off `main`, with none of
   Billy's stuff in it, and a PR.
 - Commit before switching branches. Never push or merge unless Billy says so.

@@ -17,7 +17,7 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 - **Every time something goes to GitHub** (decided Dec 12): raise the
   version, write "What's new" in `packaging/cosmo-remix/RELEASE_NOTES.md`, add
   it to "What this fork adds" in the README, push, run the release workflow,
-  check the draft, publish. Then merge `cosmo-remix` into `stream`.
+  check the draft, publish.
 - **New download release:** raise `packaging/cosmo-remix/VERSION`, push, then
   GitHub → Actions → Cosmo Remix release → Run workflow. It makes a draft;
   check it, then press Publish.
@@ -60,6 +60,16 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
+- **Songs redline that don't in rekordbox** (a tester, Dec 12): the channel
+  meter goes from 2-3 bars to red with one small step up of a knob. Compare the
+  same song at the same knob positions in both apps before changing anything.
+
+- **Fine-tune the jog nudging** (Billy, Dec 12): how strongly the jog bends the
+  tempo, and how fast it starts and stops. Tune by feel on a real controller,
+  after the jog lag a friend reported is found (a timing test copy is out for
+  that, branch `jog-timing-test`: delete the branch once his file is read). Already there: Preferences →
+  Jog → Pitch bend sensitivity.
+
 - ✅ Done Dec 12 (not pushed yet). **Scroll wheel on the faders** (Billy): hover a channel fader (and
   maybe the crossfader) and use the mouse scroll wheel to move it.
 
@@ -67,10 +77,9 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
   slim the mixer leaves dead space under the crossfader. Let it grow to fill
   the height (taller faders, bigger knobs) instead of fixed small sizes.
 
-- **One branch only** (Billy, Dec 12): no side branches for private builds; private
-  things live in the other app and read plain files/settings from this one.
-  Left: the one line that keeps Billy's own build from installing public updates
-  (make it a build switch), then retire the extra branch.
+- ✅ Done Dec 12. **One branch only**: all work and builds come from
+  `cosmo-remix`; private things live in the other app and read plain files from
+  this one. The old side branches are deleted.
 - **More stream hooks** (ideas): a webhook or OSC message on track change; a
   now-playing HTML page for browser sources. Only if a plain file isn't enough.
 
@@ -111,9 +120,6 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
   it's needed: OBS (or Twitch's own tools) already streams any app's audio,
   and RofLoxBox already records mixes. Only build it if that setup is a
   real pain.
-- **Private features** (Dec 11): some of my features live only on a
-  branch on my Mac (`stream`), never pushed. Their notes are kept off
-  GitHub too, so this file doesn't list them.
 
 ## Lessons
 
