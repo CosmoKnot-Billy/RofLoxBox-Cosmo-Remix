@@ -37,6 +37,8 @@ struct DeckOut {
     pad_events: Vec<(DeckAction, bool)>,
     /// The track's title started being dragged.
     drag_track: bool,
+    /// The Hide button: keep this track's name off the stream.
+    toggle_hidden: bool,
     /// A Pad FX pad set to something else: (slot 0–15, what it does now).
     pad_fx_edits: Vec<(usize, PadFxSlot)>,
     status: Option<String>,
@@ -54,6 +56,10 @@ struct Parts<'a> {
     index: usize,
     compact: bool,
     is_master: bool,
+    /// The loaded track's name is hidden from the stream.
+    hidden: bool,
+    /// Show the Hide button beside the title.
+    hide_button: bool,
     needle_lock: bool,
     /// Track End Warning, seconds (0 = off).
     end_warning: f64,
@@ -249,6 +255,8 @@ impl RofLoxBoxApp {
         let other = (index + 2) % rofloxbox_audio::DECKS;
         let other_deck = (!four)
             .then(|| (other, self.engine.as_ref().is_some_and(|e| e.is_playing(other))));
+        let hidden = self.decks[index].track.as_ref().is_some_and(|t| self.track_hidden(&t.path));
+        let hide_button = self.config.prefs.stream_hide_button;
         let Some(engine) = self.engine.as_mut() else { return };
         let mut parts = Parts {
             deck: &mut self.decks[index],
@@ -259,6 +267,8 @@ impl RofLoxBoxApp {
             index,
             compact,
             is_master: self.master == Some(index),
+            hidden,
+            hide_button,
             needle_lock: self.config.prefs.needle_lock,
             end_warning: f64::from(self.config.prefs.track_end_warning),
             load_lock: self.config.prefs.load_lock,
@@ -395,6 +405,9 @@ impl RofLoxBoxApp {
         self.deck_drop_target(ui, area, ui.id().with(("track drop", index)), index);
         if out.drag_track {
             self.start_deck_drag(&ctx, index);
+        }
+        if out.toggle_hidden && let Some(t) = &self.decks[index].track {
+            self.stream_out.toggle(t.path.clone());
         }
         for (slot, pad) in out.pad_fx_edits {
             self.set_pad_fx(slot, pad);
@@ -1435,15 +1448,29 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
         E::Title => match &deck.track {
             Some(track) => {
                 // Dragging the title takes the track to a playlist or another deck.
-                let response = if compact {
-                    ui.label(RichText::new(format!("{} — {}", track.title, track.artist)).strong())
-                } else {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&track.title).size(18.0).strong());
-                        ui.label(&track.artist);
+                // A hidden track reads "ID – ID" here too: this window is on stream.
+                let (title, artist) =
+                    if p.hidden { ("ID", "ID") } else { (track.title.as_str(), track.artist.as_str()) };
+                let response = ui
+                    .horizontal(|ui| {
+                        let name = if compact {
+                            ui.label(RichText::new(format!("{title} — {artist}")).strong())
+                        } else {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(title).size(18.0).strong());
+                                ui.label(artist);
+                            })
+                            .response
+                        };
+                        if p.hide_button {
+                            p.out.toggle_hidden |= ui
+                                .selectable_label(p.hidden, RichText::new("Hide").small())
+                                .on_hover_text("Show \"ID – ID\" for this track here and in the stream files")
+                                .clicked();
+                        }
+                        name
                     })
-                    .response
-                };
+                    .inner;
                 let response = response
                     .interact(Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab)
@@ -2724,6 +2751,8 @@ mod tests {
                         index: 0,
                         compact: false,
                         is_master: false,
+                        hidden: false,
+                        hide_button: false,
                         needle_lock: false,
                         end_warning: 0.0,
                         load_lock: false,

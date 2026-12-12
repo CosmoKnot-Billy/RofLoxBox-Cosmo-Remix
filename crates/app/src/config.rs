@@ -296,6 +296,14 @@ pub struct Preferences {
     /// Saves into rekordbox's library wait for rekordbox to close (it is
     /// looked for); off, they happen whether it runs or not.
     pub rekordbox_wait_closed: bool,
+    /// Where the stream files go (now-playing, marker times); off when unset.
+    pub stream_folder: Option<PathBuf>,
+    /// Write `now-playing.json` / `.txt` into the stream folder.
+    pub stream_now_playing: bool,
+    /// Write `flags.json` (Marker times) into the stream folder.
+    pub stream_flags: bool,
+    /// A Hide button on each deck: a hidden track reads "ID – ID".
+    pub stream_hide_button: bool,
     /// Where tracks made from stems go; the default when unset.
     pub stems_folder: Option<PathBuf>,
     /// The computer keyboard plays the decks.
@@ -436,6 +444,10 @@ impl Default for Preferences {
             rekordbox_write: false,
             rekordbox_autosave: true,
             rekordbox_wait_closed: false,
+            stream_folder: None,
+            stream_now_playing: true,
+            stream_flags: true,
+            stream_hide_button: false,
             keyboard_mixing: true,
             key_bindings: Default::default(),
             analysis: Default::default(),

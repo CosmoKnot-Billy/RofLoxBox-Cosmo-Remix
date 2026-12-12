@@ -303,6 +303,8 @@ pub enum GlobalAction {
     CrossfaderStartPlayB,
     CrossfaderStartCueA,
     CrossfaderStartCueB,
+    /// Marks this moment of the recording (while recording), like Shift+Return.
+    Marker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -522,6 +524,7 @@ impl GlobalAction {
             CrossfaderStartPlayB,
             CrossfaderStartCueA,
             CrossfaderStartCueB,
+            Marker,
         ]);
         all
     }
@@ -563,6 +566,7 @@ impl GlobalAction {
             CrossfaderStartPlayB => "crossfader_start_play_b".into(),
             CrossfaderStartCueA => "crossfader_start_cue_a".into(),
             CrossfaderStartCueB => "crossfader_start_cue_b".into(),
+            Marker => "marker".into(),
         }
     }
 
