@@ -2,6 +2,15 @@ A fork of [RofLoxBox](https://github.com/roflox/RofLoxBox) by roflox, who made
 most of this program. [What this fork adds](https://github.com/CosmoKnot-Billy/RofLoxBox-Cosmo-Remix#what-this-fork-adds):
 Auto cues and auto cue rule suggestions.
 
+## What's new in 0.3
+
+- **Set report:** when you save a recording, a text file is written next to
+  it. It says which track was playing when, counted from the start of the
+  recording, with a "heard at" line every minute and guessed drop times. So
+  you can find moments in a long set fast, by hand or with an editing tool.
+- **Update and restart:** on Mac and Windows it is still being tested. If it
+  doesn't work for you, see "What's new in 0.2" below.
+
 ## What's new in 0.2
 
 - **Slim and Super slim decks (the main thing in this release):** View →

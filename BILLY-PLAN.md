@@ -14,6 +14,10 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
   have). It goes up by itself when his updates are pulled in.
 - Only Cosmo Remix builds show this (`scripts/build-cosmo-remix.sh`, and
   the downloads). Its update check looks at my releases, not roflox's.
+- **Every time something goes to GitHub** (decided Dec 12): raise the
+  version, write "What's new" in `packaging/cosmo-remix/RELEASE_NOTES.md`, add
+  it to "What this fork adds" in the README, push, run the release workflow,
+  check the draft, publish. Then merge `cosmo-remix` into `stream`.
 - **New download release:** raise `packaging/cosmo-remix/VERSION`, push, then
   GitHub → Actions → Cosmo Remix release → Run workflow. It makes a draft;
   check it, then press Publish.

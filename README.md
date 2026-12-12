@@ -30,7 +30,7 @@ Changed from RofLoxBox since December 2026:
   more room for the library.
 - **Update and restart:** one click in the top bar installs the next version
   (Mac and Windows).
-- **Set report** (next release): a text file next to each recording that says
+- **Set report:** a text file next to each recording that says
   which track was playing when, so you can find moments in a long set fast,
   by hand or with an editing tool.
 - **Its own app:** "RB Cosmo Remix", with its own icon and version number,
