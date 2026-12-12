@@ -382,6 +382,9 @@ pub struct Preferences {
     pub knob_scroll: f32,
     /// The same for the faders (slower: they are short and easy to overshoot).
     pub fader_scroll: f32,
+    /// The whole-track strip: what has played greyed out, sections too, and a
+    /// thicker line where the track is.
+    pub overview_grey_played: bool,
     /// EQ mode: low shelf, mid peak and high shelf in Hz.
     pub eq_low_hz: f32,
     pub eq_mid_hz: f32,
@@ -478,6 +481,7 @@ impl Default for Preferences {
             check_updates: true,
             knob_scroll: 1.0,
             fader_scroll: 0.4,
+            overview_grey_played: true,
             eq_low_hz: 70.0,
             eq_mid_hz: 1_000.0,
             eq_high_hz: 13_000.0,
