@@ -53,6 +53,11 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
         taller than its decks; dead space elsewhere (see Later).
       - Test the speed with a release build; a debug build feels laggy.
 
+- [x] **Stream output** (branch `stream-hooks`, Dec 12, not pushed). Preferences →
+      Streaming: one output folder (off until chosen) with now-playing .txt/.json,
+      Marker times (flags.json), a per-deck Hide button ("ID – ID"), and a mappable
+      Marker action. Plain files any app can read. (Unreleased)
+
 ## Later (ideas, not started)
 
 - ✅ Done Dec 12 (not pushed yet). **Scroll wheel on the faders** (Billy): hover a channel fader (and
@@ -61,6 +66,13 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 - **Bigger slim mixer** (Billy, Dec 12, after trying the test copy): in 4-deck
   slim the mixer leaves dead space under the crossfader. Let it grow to fill
   the height (taller faders, bigger knobs) instead of fixed small sizes.
+
+- **One branch only** (Billy, Dec 12): no side branches for private builds; private
+  things live in the other app and read plain files/settings from this one.
+  Left: the one line that keeps Billy's own build from installing public updates
+  (make it a build switch), then retire the extra branch.
+- **More stream hooks** (ideas): a webhook or OSC message on track change; a
+  now-playing HTML page for browser sources. Only if a plain file isn't enough.
 
 - ✅ Done Dec 12 (not pushed yet). **Slim decks in 4-deck mode need tightening** (Billy, screenshot).
   Now: stacked decks are about half as tall (smaller overview and tempo ring,

@@ -18,6 +18,8 @@ pub enum PrefsTab {
     Keyboard,
     Stems,
     Library,
+    /// Files for stream graphics and other apps.
+    Streaming,
     /// Theme, sizes, key display and the View menu.
     #[serde(alias = "appearance")]
     View,
@@ -27,7 +29,7 @@ pub enum PrefsTab {
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 10] = [
+    pub const ALL: [PrefsTab; 11] = [
         PrefsTab::Deck,
         PrefsTab::Mixer,
         PrefsTab::Analysis,
@@ -35,6 +37,7 @@ impl PrefsTab {
         PrefsTab::Keyboard,
         PrefsTab::Stems,
         PrefsTab::Library,
+        PrefsTab::Streaming,
         PrefsTab::View,
         PrefsTab::Waveforms,
         PrefsTab::Audio,
@@ -49,6 +52,7 @@ impl PrefsTab {
             PrefsTab::Keyboard => "Keyboard",
             PrefsTab::Stems => "Stems",
             PrefsTab::Library => "Library",
+            PrefsTab::Streaming => "Streaming",
             PrefsTab::View => "View",
             PrefsTab::Waveforms => "Waveforms",
             PrefsTab::Audio => "Audio",

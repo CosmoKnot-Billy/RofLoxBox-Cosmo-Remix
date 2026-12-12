@@ -28,6 +28,11 @@ Changed from RofLoxBox since December 2026:
   of every cue.
 - **Slim and Super slim decks:** View → Deck size. Smaller decks and mixer,
   more room for the library.
+- **Stream output (next release):** Preferences → Streaming. Pick a folder and
+  RofLoxBox keeps `now-playing.txt` / `.json` (what the audience hears) and
+  `flags.json` (Marker times while recording) up to date there, for OBS or any
+  other app. A Hide button per deck shows "ID – ID" for unreleased tracks, and
+  a Marker pad action can be mapped on a controller. Off until you choose a folder.
 - **Update and restart:** one click in the top bar installs the next version
   (Mac and Windows).
 - **Set report:** a text file next to each recording that says

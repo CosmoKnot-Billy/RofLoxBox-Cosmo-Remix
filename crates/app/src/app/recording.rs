@@ -106,6 +106,7 @@ impl RofLoxBoxApp {
                     Ok(recording) => {
                         self.status = Some(format!("Recording to {}", path.display()));
                         self.recording = Some(recording);
+                        self.write_flag(None);
                         // The session starts with how sync stands.
                         (self.sync_sent, self.offsets_sent) = (None, [None; DECKS]);
                     }
@@ -192,6 +193,9 @@ impl RofLoxBoxApp {
             .engine
             .as_mut()
             .is_some_and(|e| e.send(rofloxbox_audio::Command::Marker));
+        if sent {
+            self.write_flag(Some(secs));
+        }
         self.status = Some(if sent {
             format!("Marker at {}:{:02}", secs / 60, secs % 60)
         } else {

@@ -9,6 +9,7 @@ mod hotplug;
 mod keyboard;
 mod library_tree;
 mod mix_editor;
+mod stream_output;
 mod recording;
 mod selection;
 mod session;
@@ -230,6 +231,8 @@ pub struct RofLoxBoxApp {
     /// Playing time per deck, for the history.
     played: [history::Played; DECKS],
     history_tick: Instant,
+    /// Stream output files, and which titles are hidden.
+    stream_out: stream_output::StreamOutput,
     /// Hot cue pads held with the mouse, for gate mode.
     pad_held: [[Option<DeckAction>; HOT_CUES]; DECKS],
     seconds_visible: f64,
@@ -394,6 +397,7 @@ impl RofLoxBoxApp {
             cue_held: [false; DECKS],
             played: Default::default(),
             history_tick: Instant::now(),
+            stream_out: Default::default(),
             pad_held: [[None; HOT_CUES]; DECKS],
             seconds_visible: keyboard::DEFAULT_SECONDS_VISIBLE,
             status: None,
@@ -1518,6 +1522,7 @@ impl RofLoxBoxApp {
                     Focus::Playlists => Focus::Tracks,
                 };
             }
+            (GlobalAction::Marker, Value::Pressed(true)) => self.add_marker(),
             (GlobalAction::Zoom, Value::Relative(steps)) => {
                 let (low, high) = (*ZOOM_SECONDS.start(), *ZOOM_SECONDS.end());
                 let factor = 1.15f64.powi(-steps);
@@ -1856,6 +1861,7 @@ impl eframe::App for RofLoxBoxApp {
         }
         self.save_track_edits();
         self.track_history();
+        self.write_now_playing();
         self.poll_collection(ctx);
         self.poll_stems(ctx);
         self.poll_explorer(ctx);
@@ -2145,6 +2151,7 @@ impl RofLoxBoxApp {
         let page = match target {
             Target::PrefsDeck => Some(PrefsTab::Deck),
             Target::PrefsMixer => Some(PrefsTab::Mixer),
+            Target::PrefsStreaming => Some(PrefsTab::Streaming),
             Target::PrefsKeyboard => Some(PrefsTab::Keyboard),
             Target::PrefsStems | Target::StemModels | Target::LiveStems => Some(PrefsTab::Stems),
             Target::StemPresets => {
@@ -3768,6 +3775,10 @@ impl RofLoxBoxApp {
                     }
                     PrefsTab::Library => {
                         prefs_changed |= self.library_prefs(ui);
+                        return;
+                    }
+                    PrefsTab::Streaming => {
+                        prefs_changed |= self.stream_prefs(ui);
                         return;
                     }
                     PrefsTab::Analysis => {
