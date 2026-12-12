@@ -1962,7 +1962,7 @@ impl eframe::App for RofLoxBoxApp {
                     (crate::config::DeckSize::Slim, false) => ("library_slim", stack),
                     (crate::config::DeckSize::Slim, true) => ("library_slim_four", stack),
                     (crate::config::DeckSize::SuperSlim, false) => ("library_super_slim", stack),
-                    (crate::config::DeckSize::SuperSlim, true) => ("library_super_slim_four", stack),
+                    (crate::config::DeckSize::SuperSlim, true) => ("library_super_slim_four", stack - 55.0),
                 };
                 egui::TopBottomPanel::bottom(id)
                     .resizable(true)
@@ -3274,8 +3274,10 @@ impl RofLoxBoxApp {
                     return;
                 }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("A").small());
                     let width = (ui.available_width() - 30.0).clamp(120.0, 220.0);
+                    // In the middle of the mixer, not at its left edge.
+                    ui.add_space(((ui.available_width() - width - 30.0) / 2.0).max(0.0));
+                    ui.label(RichText::new("A").small());
                     if crossfader(ui, &mut self.crossfader, width).changed() {
                         engine.send(Command::SetCrossfader(self.crossfader));
                     }
