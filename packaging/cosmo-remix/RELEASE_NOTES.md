@@ -8,6 +8,18 @@ Auto cues and auto cue rule suggestions.
   it. It says which track was playing when, counted from the start of the
   recording, with a "heard at" line every minute and guessed drop times. So
   you can find moments in a long set fast, by hand or with an editing tool.
+- **Stream output:** Preferences → Streaming. Pick a folder and the app keeps
+  `now-playing.txt` and `now-playing.json` (what the audience hears) and
+  `flags.json` (Marker times while recording) up to date there, for OBS or any
+  other app. Off until you choose a folder. Why: so any stream tool can read
+  what you're playing, with no plug-in. A **Hide** button per deck (turn it on
+  in the same tab) shows "ID – ID" for tracks you don't want named, and
+  **Marker** can be mapped to a controller pad.
+- **Slim decks in 4-deck mode:** the stacked decks are about half as tall and
+  the mixer grows to fill the height, so the library gets the room.
+- **Scroll wheel on the faders:** hover a channel fader or the crossfader and
+  scroll (sensitivity in Preferences → Mixer).
+- **Sharper library previews:** as fine as the decks' waveforms.
 - **Update and restart:** on Mac and Windows it is still being tested. If it
   doesn't work for you, see "What's new in 0.2" below.
 
