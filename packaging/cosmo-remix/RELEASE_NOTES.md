@@ -4,6 +4,15 @@ Auto cues and auto cue rule suggestions.
 
 ## What's new in 0.3
 
+- **Less controller lag:** touching the jog wheel or pressing a button could
+  freeze the app for a third of a second on Windows, because it waited while
+  every light on the controller was updated. The lights now update on the side.
+- **See where you are in the track:** in the strip that shows the whole track,
+  what has played turns grey, its sections too, with a thicker line where you
+  are. Turn it off in Preferences → Waveforms.
+- **What's new guide:** after an update the app shows what changed, once. See
+  it again under **Tours**.
+- **Updates page:** Preferences → Updates checks for and installs new versions.
 - **Set report:** when you save a recording, a text file is written next to
   it. It says which track was playing when, counted from the start of the
   recording, with a "heard at" line every minute and guessed drop times. So

@@ -1,6 +1,9 @@
 //! MIDI input ports.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use anyhow::{Result, anyhow};
 
@@ -139,6 +142,15 @@ mod tests {
         );
         assert_eq!(MidiMessage::parse(&[0xf8]), None);
     }
+
+    #[test]
+    fn a_waiting_light_takes_its_newest_value() {
+        let mut waiting = Waiting::default();
+        waiting.add(&[0x90, 1, 127]);
+        waiting.add(&[0x90, 2, 127]);
+        waiting.add(&[0x90, 1, 0]);
+        assert_eq!(waiting.messages, [vec![0x90, 1, 0], vec![0x90, 2, 127]]);
+    }
 }
 
 /// Names of the MIDI output ports present now.
@@ -147,9 +159,47 @@ pub fn output_ports() -> Vec<String> {
     output.ports().iter().filter_map(|port| output.port_name(port).ok()).collect()
 }
 
-/// An open MIDI output, for LEDs and meters.
+/// An open MIDI output, for LEDs and meters. Messages are sent from a thread
+/// of their own: on Windows each takes the controller about 2 ms, and a
+/// hundred lights would freeze the screen.
 pub struct MidiOutput {
-    connection: midir::MidiOutputConnection,
+    queue: Arc<Queue>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    added: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    messages: VecDeque<Vec<u8>>,
+    closed: bool,
+}
+
+impl Waiting {
+    /// A light still waiting only gets its new value, so the queue never
+    /// grows past one message per light.
+    fn add(&mut self, bytes: &[u8]) {
+        let same = |m: &&mut Vec<u8>| bytes.len() == 3 && m.len() == 3 && m[..2] == bytes[..2];
+        match self.messages.iter_mut().find(same) {
+            Some(waiting) => waiting[2] = bytes[2],
+            None => self.messages.push_back(bytes.to_vec()),
+        }
+    }
+}
+
+impl Queue {
+    /// The next message, once there is one; `None` when closed.
+    fn next(&self) -> Option<Vec<u8>> {
+        let mut waiting = self
+            .added
+            .wait_while(self.waiting.lock().ok()?, |w| w.messages.is_empty() && !w.closed)
+            .ok()?;
+        if waiting.closed { None } else { waiting.messages.pop_front() }
+    }
 }
 
 impl MidiOutput {
@@ -168,13 +218,37 @@ impl MidiOutput {
             })
             .ok_or_else(|| anyhow!("no MIDI output for {name}"))?
             .clone();
-        let connection = output
+        let mut connection = output
             .connect(&port, "rofloxbox-out")
             .map_err(|err| anyhow!("connecting to {name}: {err}"))?;
-        Ok(Self { connection })
+        let queue = Arc::new(Queue::default());
+        let shared = queue.clone();
+        let thread = std::thread::Builder::new().name("midi-out".into()).spawn(move || {
+            while let Some(message) = shared.next() {
+                let _ = connection.send(&message);
+            }
+        })?;
+        Ok(Self { queue, thread: Some(thread) })
     }
 
+    /// Queues a message; never waits for the controller.
     pub fn send(&mut self, bytes: &[u8]) {
-        let _ = self.connection.send(bytes);
+        if let Ok(mut waiting) = self.queue.waiting.lock() {
+            waiting.add(bytes);
+        }
+        self.queue.added.notify_one();
+    }
+}
+
+impl Drop for MidiOutput {
+    /// Waits for the port to close: Windows opens it only once at a time.
+    fn drop(&mut self) {
+        if let Ok(mut waiting) = self.queue.waiting.lock() {
+            waiting.closed = true;
+        }
+        self.queue.added.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }

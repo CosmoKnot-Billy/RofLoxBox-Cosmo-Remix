@@ -26,10 +26,12 @@ pub enum PrefsTab {
     /// How the waveforms are drawn and look.
     Waveforms,
     Audio,
+    /// Looking for a newer release and installing it.
+    Updates,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 11] = [
+    pub const ALL: [PrefsTab; 12] = [
         PrefsTab::Deck,
         PrefsTab::Mixer,
         PrefsTab::Analysis,
@@ -41,6 +43,7 @@ impl PrefsTab {
         PrefsTab::View,
         PrefsTab::Waveforms,
         PrefsTab::Audio,
+        PrefsTab::Updates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -56,6 +59,7 @@ impl PrefsTab {
             PrefsTab::View => "View",
             PrefsTab::Waveforms => "Waveforms",
             PrefsTab::Audio => "Audio",
+            PrefsTab::Updates => "Updates",
         }
     }
 }
@@ -154,6 +158,8 @@ pub fn waveform_prefs(ui: &mut Ui, p: &mut Preferences, drawing: &mut crate::wav
         ui.checkbox(&mut p.scroll_zoom, "Scroll over a waveform to zoom").on_hover_text(
             "Wheel, scroll or pinch",
         );
+        ui.checkbox(&mut p.overview_grey_played, "Grey out what has played")
+            .on_hover_text("In the whole-track strip and its sections, with a thicker line where you are");
     });
     section(ui, "Look", "Gradients of each drawing and colours.", |ui| {
         crate::waveform_look::look_prefs(ui, &mut p.waveform_look);

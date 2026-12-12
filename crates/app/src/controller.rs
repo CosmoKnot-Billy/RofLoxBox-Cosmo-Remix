@@ -31,8 +31,6 @@ pub struct Controller {
     /// Last value sent per (status, number), so only changes are sent.
     sent: HashMap<(u8, u8), u8>,
     pub log: VecDeque<String>,
-    /// Timing test: touching the jog no longer sends every light again.
-    pub jog_fix: bool,
     /// Messages taken in since the last frame, and lights sent this frame.
     pub timing: (usize, usize),
     pub error: Option<String>,
@@ -64,6 +62,8 @@ impl Controller {
             }
         };
         self.input = Some(input);
+        // Closed first: Windows opens a port only once at a time.
+        self.output = None;
         self.output = MidiOutput::open(port).ok();
         self.sent.clear();
         self.error = None;
@@ -381,15 +381,16 @@ impl Controller {
                 }
                 continue;
             }
-            // A pressed button may change lights itself (a pad with Shift
-            // darkens, expecting its hot cue deleted): every light is sent
-            // again, as it should be. A turned knob only its own.
             let translated = self.translator.translate(message);
-            let jog = translated
+            let jog_touch = translated
                 .iter()
                 .any(|e| matches!(e.action, Action::Deck(_, DeckAction::JogTouch)));
+            // A pressed button may change lights itself (a pad with Shift
+            // darkens, expecting its hot cue deleted): every light is sent
+            // again, as it should be. A turned knob only its own, a touched
+            // jog wheel none.
             match message {
-                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } if self.jog_fix && jog => {}
+                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } if jog_touch => {}
                 MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } => self.sent.clear(),
                 MidiMessage::ControlChange { channel, control, .. } => {
                     self.sent.remove(&(0xb0 | (channel & 0x0f), control));

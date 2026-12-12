@@ -6,6 +6,9 @@ git: explain in plain words, one new term at a time.
 ## Branches
 - `main` = roflox's copy (comes from `upstream`). Never work on it.
 - `cosmo-remix` = Billy's version, public on GitHub. Work happens here.
+- **One line of work** (Dec 12): everything, including Billy's own app, is built
+  from `cosmo-remix`. The old private `stream` branch is gone: never recreate
+  it or merge into it. Features for other apps are plain files and settings here.
 - A feature roflox might take gets its own branch off `main`, with none of
   Billy's stuff in it, and a PR.
 - Commit before switching branches. Never push or merge unless Billy says so.
@@ -39,9 +42,12 @@ roflox's number comes from `scripts/version.sh` and rises by itself.
   "(next release)", one line under "Unreleased" in `BILLY-PLAN.md`.
 - **Release** (weekly or per big feature): list what was pushed, raise
   `VERSION`, write "What's new" with the WHY in
-  `packaging/cosmo-remix/RELEASE_NOTES.md`, drop the "(next release)" tags,
+  `packaging/cosmo-remix/RELEASE_NOTES.md` and the in-app guide
+  `crates/app/tours/whats-new.toml` (a test checks its version), drop the "(next release)" tags,
   push, run the "Cosmo Remix release" workflow (makes a DRAFT). Billy checks
   and presses Publish himself.
+- **Every feature or fix:** its own commit, and a line in `COSMO-CHANGES.md`
+  (what, why, commit, offered to roflox?), so a PR can be made from it.
 - Never install over Billy's running app until he says.
 
 ## How we work

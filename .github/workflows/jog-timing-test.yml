@@ -23,10 +23,10 @@ jobs:
       - run: |
           . scripts/cosmo-version.sh
           cargo build --release -p rofloxbox-app
-          mkdir -p "out/Cosmo JOG TEST"
-          cp target/release/rofloxbox-app.exe "out/Cosmo JOG TEST/Cosmo JOG TEST.exe"
-          cp jog-test-readme.txt "out/Cosmo JOG TEST/READ ME FIRST.txt"
+          mkdir -p "out/Cosmo TEST 2"
+          cp target/release/rofloxbox-app.exe "out/Cosmo TEST 2/Cosmo TEST 2.exe"
+          cp jog-test-readme.txt "out/Cosmo TEST 2/READ ME FIRST.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: Cosmo-JOG-TEST-windows
+          name: Cosmo-TEST-2-windows
           path: out/

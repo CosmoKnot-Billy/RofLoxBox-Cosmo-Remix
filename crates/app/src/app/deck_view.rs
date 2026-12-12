@@ -60,6 +60,8 @@ struct Parts<'a> {
     hidden: bool,
     /// Show the Hide button beside the title.
     hide_button: bool,
+    /// What has played is greyed out in the whole-track strip.
+    grey_played: bool,
     needle_lock: bool,
     /// Track End Warning, seconds (0 = off).
     end_warning: f64,
@@ -178,6 +180,9 @@ fn live_size(ui: &Ui, index: usize, section: Section, layout: &DeckLayout) -> (f
 /// A slim deck stacked over another (4-deck mode) is being drawn: it is shorter.
 static STACKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The button row of a tight slim deck is being drawn.
+static TIGHT_ROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A super slim deck is being drawn: its numbers line has less room.
 static SUPER_SLIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -208,7 +213,9 @@ fn toggle(ui: &mut Ui, on: bool, label: &str) -> egui::Response {
 }
 
 fn toggle_in(ui: &mut Ui, on: bool, label: &str, accent: Color32) -> egui::Response {
-    crate::widgets::lit_button_stretched(ui, label, on, accent, 12.0, 10.0, Some((sx(1.0), sx(ROW_HEIGHT))))
+    // Closer together on a tight slim deck, so its whole row fits.
+    let (text, padding, least) = if TIGHT_ROW.load(std::sync::atomic::Ordering::Relaxed) { (10.5, 5.0, 16.0) } else { (12.0, 10.0, ROW_HEIGHT) };
+    crate::widgets::lit_button_stretched(ui, label, on, accent, text, padding, Some((sx(1.0), sx(least))))
 }
 
 /// A section's own width in a column (tempo, key): the column's usual
@@ -269,6 +276,7 @@ impl RofLoxBoxApp {
             is_master: self.master == Some(index),
             hidden,
             hide_button,
+            grey_played: self.config.prefs.overview_grey_played,
             needle_lock: self.config.prefs.needle_lock,
             end_warning: f64::from(self.config.prefs.track_end_warning),
             load_lock: self.config.prefs.load_lock,
@@ -642,6 +650,10 @@ fn tempo_menu(response: &egui::Response, deck: &mut Deck, engine: &mut Engine, r
     });
 }
 
+/// Slim decks narrower than this (four on a laptop) leave out the track gain
+/// and draw their numbers and buttons smaller.
+const TIGHT: f32 = 500.0;
+
 /// A slim deck: what is left of a deck when height matters (View → Deck
 /// size). Returns the area it takes. Uses the same controls as the full deck.
 fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> egui::Rect {
@@ -668,7 +680,14 @@ fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> eg
             let info_id = egui::Id::new(("slim info width", index));
             let info_width: f32 = ui.data(|d| d.get_temp(info_id)).unwrap_or(380.0);
             ui.horizontal(|ui| {
-                let name_width = (ui.available_width() - info_width - 12.0).max(120.0);
+                // A narrow deck fits the numbers by closing them up.
+                let (gap, name) = match ui.available_width() {
+                    w if w < TIGHT => (2.0, 70.0),
+                    w if w < 620.0 => (3.0, 100.0),
+                    _ => (6.0, 120.0),
+                };
+                ui.spacing_mut().item_spacing.x = gap;
+                let name_width = (ui.available_width() - info_width - 12.0).max(name);
                 ui.allocate_ui_with_layout(
                     vec2(name_width, 24.0),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -725,8 +744,14 @@ fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> eg
         });
         {
             ui.horizontal(|ui| {
+                let tight = ui.available_width() < TIGHT;
+                if tight {
+                    ui.spacing_mut().button_padding.x = 2.0;
+                }
                 ui.spacing_mut().item_spacing.x = s(GAP);
+                TIGHT_ROW.store(tight, std::sync::atomic::Ordering::Relaxed);
                 header_line(ui, p);
+                TIGHT_ROW.store(false, std::sync::atomic::Ordering::Relaxed);
                 if p.deck.track.is_some() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let locked = p.load_lock && p.engine.is_playing(index);
@@ -1501,7 +1526,12 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                     .size(size)
                     .monospace(),
             );
-            ui.label("BPM");
+            // A closed-up line (a narrow slim deck) leaves out the words.
+            let words = ui.spacing().item_spacing.x > 3.0;
+            let tight = ui.spacing().item_spacing.x < 3.0;
+            if words {
+                ui.label("BPM");
+            }
             if deck.is_analysing() {
                 ui.spinner().on_hover_text("Detecting the beat grid and key");
             }
@@ -1530,7 +1560,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 ui.label(RichText::new(display_key(key, deck.prefs.key_notation)).monospace());
             }
             let mut new_gain = None;
-            if deck.prefs.auto_gain {
+            if deck.prefs.auto_gain && !tight {
                 ui.separator();
                 let mut gain = track.gain_db;
                 let response = ui
@@ -1556,7 +1586,7 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
                 new_gain = measured.or(response.changed().then_some(gain));
             }
             ui.separator();
-            let size = if compact { 15.0 } else { 20.0 };
+            let size = if tight { 13.0 } else if compact { 15.0 } else { 20.0 };
             ui.label(RichText::new(format_time(position)).size(size).monospace());
             let remaining =
                 RichText::new(format!("-{}", format_time(track.duration - position))).size(size).monospace();
@@ -1579,8 +1609,9 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             if let Some(beats) = track.beats_to_next_memory(position) {
                 let soon = beats <= 16;
                 let color = if soon { CUE_COLOR } else { ui.visuals().weak_text_color() };
+                let bars = crate::deck::bars_label(beats);
                 ui.label(
-                    RichText::new(format!("{} Bars", crate::deck::bars_label(beats)))
+                    RichText::new(if words { format!("{bars} Bars") } else { bars })
                         .size(size * 0.8)
                         .monospace()
                         .color(color),
@@ -1640,6 +1671,18 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             if !track.sections.is_empty() {
                 let target = crate::tour::Target::SectionLabels;
                 crate::tour::mark_first(ui.ctx(), labels, target, false);
+            }
+            if p.grey_played {
+                // The sections too, and a line through both that stands out
+                // on any waveform.
+                let both = rect.union(labels);
+                let x = rect.left() + (shown / track.duration).clamp(0.0, 1.0) as f32 * rect.width();
+                let painter = ui.painter_at(both.expand(1.0));
+                let played = egui::Rect::from_x_y_ranges(both.left()..=x, both.y_range());
+                painter.rect_filled(played, 0.0, Color32::from_rgba_unmultiplied(48, 48, 48, 185));
+                let line = [egui::pos2(x, both.top()), egui::pos2(x, both.bottom())];
+                painter.line_segment(line, Stroke::new(7.0_f32, Color32::BLACK));
+                painter.line_segment(line, Stroke::new(3.0_f32, Color32::WHITE));
             }
             if let Some((layers, h)) = &strip {
                 let under = egui::Rect::from_min_size(
@@ -2754,6 +2797,7 @@ mod tests {
                         is_master: false,
                         hidden: false,
                         hide_button: false,
+                        grey_played: false,
                         needle_lock: false,
                         end_warning: 0.0,
                         load_lock: false,
