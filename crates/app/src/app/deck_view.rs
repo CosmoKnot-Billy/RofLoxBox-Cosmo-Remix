@@ -169,6 +169,9 @@ fn live_size(ui: &Ui, index: usize, section: Section, layout: &DeckLayout) -> (f
         .unwrap_or_else(|| layout.size(section))
 }
 
+/// A slim deck stacked over another (4-deck mode) is being drawn: it is shorter.
+static STACKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A super slim deck is being drawn: its numbers line has less room.
 static SUPER_SLIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -273,6 +276,7 @@ impl RofLoxBoxApp {
         let area = if size != DeckSize::Normal && !editing {
             slim_deck(ui, &mut parts, size, mirror)
         } else {
+            STACKED.store(false, std::sync::atomic::Ordering::Relaxed);
             // The overview across the whole deck on top, when the layout says so.
             let wide = layout.overview_wide && layout.is_shown(DeckElement::Overview);
             let top = wide.then(|| {
@@ -631,17 +635,20 @@ fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> eg
     use DeckElement as E;
     let super_slim = size == DeckSize::SuperSlim;
     let index = p.index;
+    // Two decks stacked in a column (4-deck mode): each gets half the height.
+    let stacked = p.compact;
     p.compact = true;
     SUPER_SLIM.store(super_slim, std::sync::atomic::Ordering::Relaxed);
+    STACKED.store(stacked, std::sync::atomic::Ordering::Relaxed);
     // The pads are not shown, so GRID opens its editor under its button.
     p.pads_shown = false;
-    let ring = if super_slim { 52.0 } else { 64.0 };
+    let ring = if stacked { 32.0 } else if super_slim { 52.0 } else { 64.0 };
     TEMPO_SCALE.set(ring / (140.0 * f32::from_bits(RING_SCALE.load(std::sync::atomic::Ordering::Relaxed))));
     ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 3.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, if stacked { 1.0 } else { 3.0 });
         draw_element(ui, E::Overview, p);
         // Every slim deck is the same height, so two decks line up.
-        ui.set_min_height(if super_slim { 128.0 } else { 172.0 });
+        ui.set_min_height(if stacked { 0.0 } else if super_slim { 128.0 } else { 172.0 });
         {
             // One line: the name on the left, the numbers on the right (their
             // width as drawn last time, since they are drawn left to right).
@@ -690,7 +697,7 @@ fn slim_deck(ui: &mut Ui, p: &mut Parts<'_>, size: DeckSize, mirror: bool) -> eg
             let cues = |ui: &mut Ui, p: &mut Parts<'_>| {
                 ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_min_width(width);
-                    if super_slim { cue_chips(ui, p) } else { cue_list(ui, p) }
+                    if super_slim || stacked { cue_chips(ui, p) } else { cue_list(ui, p) }
                 });
             };
             if mirror {
@@ -1558,13 +1565,14 @@ fn draw_element(ui: &mut Ui, element: DeckElement, p: &mut Parts<'_>) {
             }
         }
         E::Overview => {
-            let height = if compact { 28.0 } else { 44.0 };
+            let stacked = STACKED.load(std::sync::atomic::Ordering::Relaxed);
+            let height = if stacked { 20.0 } else if compact { 28.0 } else { 44.0 };
             let width = ui.available_width().max(160.0);
             // Below it, with stems, which parts of the track have them (room
             // kept without, so every deck is the same size).
             let strip_height = if compact { 3.0 } else { 4.0 };
             // The sections as labels to click (room kept without them too).
-            let labels_height = if compact { 16.0 } else { 20.0 };
+            let labels_height = if stacked { 13.0 } else if compact { 16.0 } else { 20.0 };
             let below = labels_height + 2.0 + strip_height + 2.0;
             let Some(track) = &deck.track else {
                 let (whole, _) = ui.allocate_exact_size(vec2(width, height + below), Sense::hover());

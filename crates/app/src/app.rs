@@ -1955,10 +1955,14 @@ impl eframe::App for RofLoxBoxApp {
                 // What is left under the waveforms, FX and bar, less what the
                 // decks need (about, in points).
                 let left = ctx.available_rect().height();
-                let (id, decks) = match deck_size {
-                    crate::config::DeckSize::Normal => ("library", 0.0),
-                    crate::config::DeckSize::Slim => ("library_slim", 235.0),
-                    crate::config::DeckSize::SuperSlim => ("library_super_slim", 235.0),
+                // With four decks two are stacked in each column.
+                let stack = if self.config.four_decks { 310.0 } else { 235.0 };
+                let (id, decks) = match (deck_size, self.config.four_decks) {
+                    (crate::config::DeckSize::Normal, _) => ("library", 0.0),
+                    (crate::config::DeckSize::Slim, false) => ("library_slim", stack),
+                    (crate::config::DeckSize::Slim, true) => ("library_slim_four", stack),
+                    (crate::config::DeckSize::SuperSlim, false) => ("library_super_slim", stack),
+                    (crate::config::DeckSize::SuperSlim, true) => ("library_super_slim_four", stack),
                 };
                 egui::TopBottomPanel::bottom(id)
                     .resizable(true)

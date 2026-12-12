@@ -55,7 +55,9 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
-- **Slim decks in 4-deck mode need tightening** (Billy, Dec 12, screenshot).
+- ✅ Done Dec 12 (not pushed yet). **Slim decks in 4-deck mode need tightening** (Billy, screenshot).
+  Now: stacked decks are about half as tall (smaller overview and tempo ring,
+  one row of cue chips), the library leaves room for all four. Not yet tried on a real controller.
   Each slim deck keeps its full width and a tall empty strip above the title;
   hot cues A-H sit in two far-apart columns; the jog ring and CUE/play float
   far from the rest; the mixer in the middle is wide with gaps. Make 4-deck
