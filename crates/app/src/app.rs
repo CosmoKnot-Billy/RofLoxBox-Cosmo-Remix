@@ -2981,9 +2981,9 @@ impl RofLoxBoxApp {
         let room = ui.available_height() - 125.0 - 90.0;
         // A slim mixer is about this tall; any height beyond (4 decks stacked
         // are taller) goes to bigger knobs and faders, not to empty space.
-        let spare = if compact && self.config.four_decks { (ui.available_height() - 235.0).clamp(0.0, 90.0) } else { 0.0 };
+        let spare = if compact && self.config.four_decks { (ui.available_height() - 235.0).clamp(0.0, 140.0) } else { 0.0 };
         let channel_knob = if compact {
-            12.0 + (spare * 0.4 / knobs.max(1.0)).min(5.0)
+            12.0 + (spare * 0.45 / 4.0).min(9.0)
         } else {
             (room / knobs.max(1.0) - 16.0).clamp(16.0, 24.0)
         };
@@ -2998,7 +2998,7 @@ impl RofLoxBoxApp {
         let Some(engine) = self.engine.as_mut() else { return };
         // Faders take whatever height the knobs, buttons and crossfader leave.
         let fader_height = if compact {
-            84.0 + spare * 0.5
+            84.0 + spare * 0.55
         } else {
             (ui.available_height() - knobs * (channel_knob + 16.0) - 125.0).clamp(60.0, 180.0)
         };
