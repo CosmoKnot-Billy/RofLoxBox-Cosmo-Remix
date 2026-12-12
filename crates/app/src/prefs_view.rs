@@ -26,10 +26,12 @@ pub enum PrefsTab {
     /// How the waveforms are drawn and look.
     Waveforms,
     Audio,
+    /// Looking for a newer release and installing it.
+    Updates,
 }
 
 impl PrefsTab {
-    pub const ALL: [PrefsTab; 11] = [
+    pub const ALL: [PrefsTab; 12] = [
         PrefsTab::Deck,
         PrefsTab::Mixer,
         PrefsTab::Analysis,
@@ -41,6 +43,7 @@ impl PrefsTab {
         PrefsTab::View,
         PrefsTab::Waveforms,
         PrefsTab::Audio,
+        PrefsTab::Updates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -56,6 +59,7 @@ impl PrefsTab {
             PrefsTab::View => "View",
             PrefsTab::Waveforms => "Waveforms",
             PrefsTab::Audio => "Audio",
+            PrefsTab::Updates => "Updates",
         }
     }
 }

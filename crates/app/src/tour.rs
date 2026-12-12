@@ -34,6 +34,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("controller.toml", include_str!("../tours/controller.toml")),
     ("no-audio.toml", include_str!("../tours/no-audio.toml")),
     ("sections.toml", include_str!("../tours/sections.toml")),
+    ("whats-new.toml", include_str!("../tours/whats-new.toml")),
 ];
 
 /// A UI element a tour step can point at.
@@ -63,6 +64,7 @@ pub enum Target {
     PrefsEdit,
     PrefsAudio,
     PrefsStreaming,
+    PrefsUpdates,
     PrefsWaveforms,
     StemModels,
     StemPresets,
@@ -101,6 +103,7 @@ impl Target {
             PrefsTab::Analysis => Self::PrefsAnalysis,
             PrefsTab::Edit => Self::PrefsEdit,
             PrefsTab::Audio => Self::PrefsAudio,
+            PrefsTab::Updates => Self::PrefsUpdates,
             PrefsTab::Waveforms => Self::PrefsWaveforms,
         }
     }
@@ -494,6 +497,15 @@ mod tests {
             let tour = parse(text).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(!tour.id.is_empty(), "{name}");
         }
+    }
+
+    /// A new version's "What's new" was written: it shows again by itself.
+    #[test]
+    fn whats_new_is_this_versions() {
+        let version = include_str!("../../../packaging/cosmo-remix/VERSION").trim();
+        let tour = parse(include_str!("../tours/whats-new.toml")).unwrap();
+        assert_eq!(tour.id, format!("whats-new-{version}"));
+        assert!(tour.auto);
     }
 
     /// Tours that start by themselves when something happens, once.

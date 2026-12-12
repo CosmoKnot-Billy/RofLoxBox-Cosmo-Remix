@@ -1,0 +1,66 @@
+# What's new in this version: shown once after updating, then under Tours.
+# For each release: rewrite the steps and set the id to the new version
+# (packaging/cosmo-remix/VERSION), so it shows again. See tour.rs for the format.
+id = "whats-new-0.3"
+name = "What's new in Cosmo Remix"
+auto = true
+
+[[step]]
+target = "controller"
+title = "What's new in Cosmo Remix: less controller lag"
+text = """
+Touching the jog wheel or pressing a button could freeze everything for a \
+moment, mostly on Windows. The controller's lights now update on the side, so \
+the screen and the jog wheel keep moving."""
+wait = ["performance"]
+click-advances = false
+
+[[step]]
+target = "view-menu"
+title = "Smaller decks, more library"
+text = """
+View > Deck size > Slim or Super slim now works with 4 decks too, and the mixer \
+stays in place while you play."""
+wait = ["performance"]
+click-advances = false
+
+[[step]]
+target = "record"
+title = "A report of your set"
+text = """
+Save a recording and you get a text file next to it: which track was playing when."""
+wait = ["performance"]
+click-advances = false
+
+[[step]]
+target = "prefs-waveforms"
+title = "See where you are in the track"
+text = """
+In the small strip that shows the whole track, what has played turns grey, its \
+sections too, and a thicker line shows where you are.
+
+Don't like it? Untick "Grey out what has played" here."""
+click-advances = false
+
+[[step]]
+target = "prefs-mixer"
+title = "Scroll the faders"
+text = """
+Point at a channel fader or the crossfader and scroll to move it. How fast is set here."""
+click-advances = false
+
+[[step]]
+target = "prefs-streaming"
+title = "For streamers"
+text = """
+Pick a folder and the app keeps the current track's name in a file there, for OBS \
+and other apps. Off until you choose one."""
+click-advances = false
+
+[[step]]
+target = "prefs-updates"
+title = "Updates have their own page"
+text = """
+Check for a new version and install it here. You can see this guide again any time \
+under Tours, at the top of the window."""
+click-advances = false

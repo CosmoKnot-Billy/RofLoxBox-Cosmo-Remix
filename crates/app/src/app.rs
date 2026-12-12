@@ -332,6 +332,7 @@ impl RofLoxBoxApp {
                 || std::env::var_os("ROFLOXBOX_SHOW_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_LIBRARY_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_VIEW_PREFS").is_some()
+                || std::env::var_os("ROFLOXBOX_SHOW_UPDATE_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_WAVEFORM_PREFS").is_some()
                 || std::env::var_os("ROFLOXBOX_SHOW_ANALYSIS_PREFS").is_some(),
             prefs_tab: if std::env::var_os("ROFLOXBOX_SHOW_MIXER_PREFS").is_some() {
@@ -346,6 +347,8 @@ impl RofLoxBoxApp {
                 PrefsTab::Audio
             } else if std::env::var_os("ROFLOXBOX_SHOW_VIEW_PREFS").is_some() {
                 PrefsTab::View
+            } else if std::env::var_os("ROFLOXBOX_SHOW_UPDATE_PREFS").is_some() {
+                PrefsTab::Updates
             } else if std::env::var_os("ROFLOXBOX_SHOW_WAVEFORM_PREFS").is_some() {
                 PrefsTab::Waveforms
             } else if std::env::var_os("ROFLOXBOX_SHOW_ANALYSIS_PREFS").is_some() {
@@ -2152,6 +2155,7 @@ impl RofLoxBoxApp {
             Target::PrefsDeck => Some(PrefsTab::Deck),
             Target::PrefsMixer => Some(PrefsTab::Mixer),
             Target::PrefsStreaming => Some(PrefsTab::Streaming),
+            Target::PrefsUpdates => Some(PrefsTab::Updates),
             Target::PrefsKeyboard => Some(PrefsTab::Keyboard),
             Target::PrefsStems | Target::StemModels | Target::LiveStems => Some(PrefsTab::Stems),
             Target::StemPresets => {
@@ -2246,39 +2250,46 @@ impl RofLoxBoxApp {
         self.log(line.0, line.1);
     }
 
+    /// Installs `release` (or opens its page where the app can't): in the top
+    /// bar and Preferences → Updates.
+    fn update_button(&mut self, ui: &mut egui::Ui, release: &crate::update::Release) {
+        let green = |text: String| RichText::new(text).color(Color32::from_rgb(110, 200, 110));
+        if self.update.installing() {
+            ui.label(RichText::new(format!("Downloading {}…", release.version)).weak());
+        } else if self.update.installed() {
+            // Still here: something was playing, or the quit was called off.
+            if ui.button(green("Restart to finish the update".to_owned())).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if self.update.can_install(release) {
+            let install = ui
+                .button(green(format!("Update to {} and restart", release.version)))
+                .on_hover_text(format!("This is {}. Downloads the update and restarts the app: not during a set.", crate::VERSION));
+            if install.clicked() {
+                self.update.install(release);
+            }
+        } else {
+            let open = ui
+                .button(green(format!("Update {} available", release.version)))
+                .on_hover_text(format!("This is {}. Opens the release page to download it.", crate::VERSION));
+            if open.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+            }
+        }
+    }
+
     fn top_bar(&mut self, ctx: &egui::Context) {
         let mut start = None;
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading(crate::APP_NAME).on_hover_text(format!("Version {}", crate::VERSION));
+                ui.heading("CosmoRemix").on_hover_text(format!("Version {}", crate::VERSION));
                 if let Some(release) = self.update.offer.clone() {
-                    let green = |text: String| RichText::new(text).color(Color32::from_rgb(110, 200, 110));
-                    if self.update.installing() {
-                        ui.label(RichText::new(format!("Downloading {}…", release.version)).weak());
-                    } else if self.update.installed() {
-                        // Still here: something was playing, or the quit was called off.
-                        if ui.button(green("Restart to finish the update".to_owned())).clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    } else {
-                        if self.update.can_install(&release) {
-                            let install = ui
-                                .button(green(format!("Update to {} and restart", release.version)))
-                                .on_hover_text(format!("This is {}. Downloads the update and restarts the app: not during a set.", crate::VERSION));
-                            if install.clicked() {
-                                self.update.install(&release);
-                            }
-                        } else {
-                            let open = ui
-                                .button(green(format!("Update {} available", release.version)))
-                                .on_hover_text(format!("This is {}. Opens the release page to download it.", crate::VERSION));
-                            if open.clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
-                            }
-                        }
-                        if ui.small_button("×").on_hover_text("Hide until the next start").clicked() {
-                            self.update.offer = None;
-                        }
+                    self.update_button(ui, &release);
+                    if !self.update.installing()
+                        && !self.update.installed()
+                        && ui.small_button("×").on_hover_text("Hide until the next start").clicked()
+                    {
+                        self.update.offer = None;
                     }
                 }
                 ui.separator();
@@ -3809,14 +3820,22 @@ impl RofLoxBoxApp {
                     }
                     PrefsTab::View => {
                         prefs_changed |= view_prefs(ui, &mut self.config.prefs);
+                        // The View menu too, so both are the same.
                         ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(RichText::new("View").strong());
+                        ui.label(RichText::new("As in the View menu.").small().weak());
+                        self.view_menu(ui);
+                        return;
+                    }
+                    PrefsTab::Updates => {
                         ui.label(RichText::new("Updates").strong());
                         ui.horizontal(|ui| {
                             prefs_changed |= ui
                                 .checkbox(&mut self.config.prefs.check_updates, "Check for updates at start")
                                 .changed();
                             let checking = self.update.checking();
-                            if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+                            if ui.add_enabled(!checking, egui::Button::new("Check for updates now")).clicked() {
                                 self.update.start();
                             }
                             use crate::update::Outcome;
@@ -3829,12 +3848,9 @@ impl RofLoxBoxApp {
                             };
                             ui.label(RichText::new(text).small().weak());
                         });
-                        // The View menu too, so both are the same.
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.label(RichText::new("View").strong());
-                        ui.label(RichText::new("As in the View menu.").small().weak());
-                        self.view_menu(ui);
+                        if let Some(crate::update::Outcome::Newer(release)) = self.update.outcome.clone() {
+                            self.update_button(ui, &release);
+                        }
                         return;
                     }
                     PrefsTab::Audio => {}
