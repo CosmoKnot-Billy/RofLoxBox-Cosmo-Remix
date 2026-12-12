@@ -114,6 +114,24 @@ pub fn knob(
     response
 }
 
+/// macOS "natural" scrolling hands over the wheel the other way round; faders
+/// should still go up when you scroll up, like rekordbox's. Asked of the system
+/// once (on if the setting was never changed).
+fn natural_scrolling() -> bool {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        static NATURAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *NATURAL.get_or_init(|| {
+            std::process::Command::new("defaults")
+                .args(["read", "-g", "com.apple.swipescrolldirection"])
+                .output()
+                .map_or(true, |out| String::from_utf8_lossy(&out.stdout).trim() != "0")
+        })
+    }
+    #[cfg(not(all(target_os = "macos", not(test))))]
+    false
+}
+
 /// The mouse wheel over a widget as a share of its whole range (the knobs'
 /// sensitivity; Shift for fine). The widget takes the scroll, so a list or
 /// panel around it stays put. 0.0 when the pointer is elsewhere.
@@ -132,7 +150,8 @@ fn wheel_share(ui: &Ui, response: &Response) -> f32 {
         i.smooth_scroll_delta = Vec2::ZERO;
         i.raw_scroll_delta = Vec2::ZERO;
     });
-    delta * sensitivity / if fine { 800.0 } else { 200.0 }
+    let share = delta * sensitivity / if fine { 800.0 } else { 200.0 };
+    if natural_scrolling() { -share } else { share }
 }
 
 /// A vertical fader with a cap, 0.0 (bottom) … 1.0 (top).
