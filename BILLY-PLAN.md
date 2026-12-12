@@ -55,7 +55,7 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
-- **Scroll wheel on the faders** (Billy, Dec 12): hover a channel fader (and
+- ✅ Done Dec 12 (not pushed yet). **Scroll wheel on the faders** (Billy): hover a channel fader (and
   maybe the crossfader) and use the mouse scroll wheel to move it.
 
 - **Bigger slim mixer** (Billy, Dec 12, after trying the test copy): in 4-deck
