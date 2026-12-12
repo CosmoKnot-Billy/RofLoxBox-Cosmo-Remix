@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, Painter, Rect, Stroke, pos2};
 use crate::waveform::{Column, WaveformData};
 
 /// Columns across a preview.
-const COLUMNS: usize = 400;
+const COLUMNS: usize = 1200;
 /// Previews kept in memory; past that, the cache starts again.
 const KEEP: usize = 5000;
 /// Requests waiting; the newest go first, the oldest are dropped.
@@ -144,7 +144,10 @@ fn from_analysis(source: &Source) -> Option<Preview> {
     let dat_path = source.analysis.as_ref()?;
     let dat = AnlzFile::open(dat_path).ok();
     let ext = AnlzFile::open(dat_path.with_extension("EXT")).ok();
-    let data = WaveformData::from_analysis(ext.as_ref(), None)?;
+    let two_ex = AnlzFile::open(dat_path.with_extension("2EX")).ok();
+    let mut data = WaveformData::from_analysis(ext.as_ref(), two_ex.as_ref())?;
+    // Shaped by the bands like the decks' (PWV5's own heights are spiky).
+    data.shape_from_bands();
     let seconds = data.detail.len() as f64 / data.columns_per_second();
     let mut cues = Vec::new();
     // The .EXT's extended lists carry colours; the .DAT's are the same cues.
@@ -202,7 +205,7 @@ fn cache_path(audio: &Path) -> PathBuf {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     audio.hash(&mut hasher);
     rofloxbox_library::file_stamp(audio).hash(&mut hasher);
-    rofloxbox_library::data_dir().join("previews").join(format!("{:016x}.bin", hasher.finish()))
+    rofloxbox_library::data_dir().join("previews2").join(format!("{:016x}.bin", hasher.finish()))
 }
 
 /// The seconds (f64), then height, red, green, blue per column.
@@ -244,8 +247,15 @@ pub fn draw(painter: &Painter, rect: Rect, preview: &Preview, cues: &[Mark], sec
         return;
     }
     let width = rect.width();
-    let per = width / n as f32;
-    for (i, column) in preview.columns.iter().enumerate() {
+    // One bar per screen pixel at most, each the loudest of its columns.
+    let bars = n.min((width * painter.ctx().pixels_per_point()).max(1.0) as usize);
+    let per = width / bars as f32;
+    for i in 0..bars {
+        let (from, to) = (i * n / bars, ((i + 1) * n / bars).max(i * n / bars + 1).min(n));
+        let Some(column) = preview.columns[from..to].iter().max_by(|a, b| a.height.total_cmp(&b.height))
+        else {
+            continue;
+        };
         let x = rect.left() + (i as f32 + 0.5) * per;
         let h = column.height * (rect.height() - 1.0);
         painter.line_segment(
@@ -322,13 +332,47 @@ mod tests {
 
     #[test]
     fn shrink_keeps_the_loudest() {
-        let detail: Vec<Column> = (0..1000)
-            .map(|i| Column { height: if i == 7 { 1.0 } else { 0.1 }, color: Color32::WHITE })
+        let detail: Vec<Column> = (0..12_000)
+            .map(|i| Column { height: if i == 70 { 1.0 } else { 0.1 }, color: Color32::WHITE })
             .collect();
         let columns = shrink(&detail);
         assert_eq!(columns.len(), COLUMNS);
-        // Column 3 covers 7..10.
-        assert_eq!(columns[2].height, 0.1);
-        assert_eq!(columns[3].height, 1.0);
+        // Column 7 covers 70..80.
+        assert_eq!(columns[6].height, 0.1);
+        assert_eq!(columns[7].height, 1.0);
+    }
+
+    /// A picture of old (400 columns) over new (1200) previews of `ROFLOXBOX_TRACK`
+    /// into `ROFLOXBOX_STRIP` (.ppm).
+    #[test]
+    #[ignore]
+    fn preview_picture() {
+        let path = std::env::var("ROFLOXBOX_TRACK").unwrap();
+        let audio = rofloxbox_audio::decode_file(Path::new(&path)).unwrap();
+        let mut data = WaveformData::from_peaks(
+            &rofloxbox_audio::peak_waveform(&audio),
+            rofloxbox_audio::band_waveform(&audio),
+        );
+        data.shape_from_bands();
+        let (w, h) = (1200usize, 50usize);
+        let mut img = vec![18u8; w * h * 2 * 3];
+        for (row, n) in [(0, 400usize), (1, 1200)] {
+            let per = w / n;
+            let d = &data.detail;
+            for i in 0..n {
+                let (a, b) = (i * d.len() / n, ((i + 1) * d.len() / n).max(i * d.len() / n + 1).min(d.len()));
+                let c = d[a..b].iter().max_by(|x, y| x.height.total_cmp(&y.height)).unwrap();
+                let bar = (c.height * (h - 1) as f32) as usize;
+                for x in i * per..(i + 1) * per {
+                    for y in h - bar..h {
+                        img[((row * h + y) * w + x) * 3..][..3]
+                            .copy_from_slice(&[c.color.r(), c.color.g(), c.color.b()]);
+                    }
+                }
+            }
+        }
+        let mut out = format!("P6\n{w} {}\n255\n", h * 2).into_bytes();
+        out.extend(img);
+        std::fs::write(std::env::var("ROFLOXBOX_STRIP").unwrap(), out).unwrap();
     }
 }
