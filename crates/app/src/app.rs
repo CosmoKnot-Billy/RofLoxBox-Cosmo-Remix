@@ -184,6 +184,8 @@ pub struct RofLoxBoxApp {
     naming: Option<(PathBuf, String)>,
     /// A session being replayed into a WAV.
     replay: Option<recording::Replay>,
+    /// The "set report.txt" being written beside a recording that just stopped.
+    set_report: Option<std::sync::mpsc::Receiver<anyhow::Result<PathBuf>>>,
     /// PERFORMANCE or EDIT (a recorded set as a little DAW).
     mode: mix_editor::Mode,
     edit_view: mix_editor::EditView,
@@ -368,6 +370,7 @@ impl RofLoxBoxApp {
             recording: None,
             naming: None,
             replay: None,
+            set_report: None,
             // Test aid: start in EDIT mode with this session.
             mode: if std::env::var_os("ROFLOXBOX_EDIT_SESSION").is_some() {
                 mix_editor::Mode::Edit
@@ -1857,6 +1860,7 @@ impl eframe::App for RofLoxBoxApp {
         self.poll_explorer(ctx);
         self.poll_usb(ctx);
         self.poll_replay(ctx);
+        self.poll_set_report(ctx);
         self.check_controllers(ctx);
         self.follow_controller_views();
         self.save_session(false);

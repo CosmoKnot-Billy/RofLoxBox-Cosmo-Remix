@@ -140,15 +140,47 @@ impl RofLoxBoxApp {
                 });
             });
         if keep {
-            self.naming = None;
+            if let Some((path, _)) = self.naming.take() {
+                self.start_set_report(path);
+            }
         } else if save {
-            let (path, name) = self.naming.take().expect("open");
+            let (mut path, name) = self.naming.take().expect("open");
             if let Some(name) = clean_name(&name) {
                 self.status = Some(match rename_recording(&path, &name) {
-                    Ok(path) => format!("Recording saved: {}", path.display()),
+                    Ok(renamed) => {
+                        path = renamed;
+                        format!("Recording saved: {}", path.display())
+                    }
                     Err(err) => format!("Kept its first name: {err:#}"),
                 });
             }
+            self.start_set_report(path);
+        }
+    }
+
+    /// Writes "<name> set report.txt" beside the recording, in the background: which track was heard when.
+    fn start_set_report(&mut self, wav: PathBuf) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.set_report = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(write_set_report(&wav));
+        });
+    }
+
+    pub(super) fn poll_set_report(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.set_report else { return };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.status = Some(format!("Set report saved: {name}"));
+                self.set_report = None;
+            }
+            Ok(Err(err)) => {
+                self.status = Some(format!("Set report failed: {err:#}"));
+                self.set_report = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(500)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.set_report = None,
         }
     }
 
@@ -359,6 +391,32 @@ impl rofloxbox_audio::Sources for Sources {
     ) -> Result<Arc<rofloxbox_audio::StemLayers>> {
         Ok(Arc::new(crate::stems::session_stems(source, track)?))
     }
+}
+
+/// The report of a recording: its session read for which track was heard when. Times of day are the
+/// computer's clock, from when the WAV was created.
+fn write_set_report(wav: &Path) -> Result<PathBuf> {
+    let session = rofloxbox_audio::session_path(wav);
+    let name = wav.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let start = std::fs::metadata(wav)
+        .and_then(|m| m.created())
+        .ok()
+        .map(chrono::DateTime::<chrono::Local>::from);
+    let clock = |secs: f64| {
+        start.map(|s| (s + chrono::Duration::milliseconds((secs * 1000.0) as i64)).format("%H:%M:%S").to_string())
+    };
+    let zone = start.map(|s| format!("UTC{}", s.format("%:z"))).unwrap_or_default();
+    // The drops RofLoxBox guessed for the library's tracks: the set is replayed with the real audio to find
+    // when each was reached, so this takes a little longer than the names alone.
+    let library = rofloxbox_library::Collection::open(&rofloxbox_library::collection_path()).ok();
+    let drops = |path: &Path| -> Vec<f64> {
+        let Some(track) = library.as_ref().and_then(|l| l.tracks.iter().find(|t| t.path == path)) else { return Vec::new() };
+        crate::auto_cues::track_sections(track).into_iter().filter(|(_, kind)| kind == "Drop").map(|(start, _)| start).collect()
+    };
+    let text = rofloxbox_audio::set_report_with(&session, Sources, &name, &clock, &zone, &drops)?;
+    let out = wav.with_file_name(format!("{name} set report.txt"));
+    std::fs::write(&out, text)?;
+    Ok(out)
 }
 
 /// Plays `session` into "<name> replay.wav" beside it, and says how it

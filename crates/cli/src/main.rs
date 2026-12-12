@@ -29,6 +29,9 @@ enum Command {
         #[arg(long)]
         beats: bool,
     },
+    /// Which track was heard when in a recording's `.session` file (what RofLoxBox saves as
+    /// "set report.txt" next to a recording).
+    SetReport { session: PathBuf },
     /// Show a `*SETTING.DAT` file.
     Settings { file: PathBuf },
     /// Work with a whole USB/SD export.
@@ -98,6 +101,11 @@ fn main() -> Result<()> {
         }
         Command::Collection { file, command } => {
             collection(&file.unwrap_or_else(rofloxbox_library::collection_path), command)
+        }
+        Command::SetReport { session } => {
+            let name = session.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            print!("{}", rofloxbox_audio::set_report(&session, &name, &|_| None, "")?);
+            Ok(())
         }
         Command::Settings { file } => settings(
             &SettingsFile::open(&file).with_context(|| format!("reading {}", file.display()))?,

@@ -1536,6 +1536,11 @@ impl Session {
         &self.warnings
     }
 
+    /// The sample rate the session was recorded at.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     /// How long it is in frames: to its end, or its last event.
     pub fn length(&self) -> u64 {
         self.frames().unwrap_or_else(|| {
@@ -4223,6 +4228,83 @@ mod tests {
             })
             .collect();
         Arc::new(TrackAudio::new(rate, samples))
+    }
+
+    /// The set report finds which track was heard when, from faders and loads, without decoding the tracks.
+    #[test]
+    fn a_report_says_what_was_heard_when() {
+        let dir = std::env::temp_dir().join(format!("rofloxbox-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = 48_000;
+        let tracks: Vec<(PathBuf, Arc<TrackAudio>)> = (0..2)
+            .map(|seed| (PathBuf::from(format!("/music/Artist - Song {seed}.wav")), track(rate, 8.0, seed)))
+            .collect();
+        for (path, audio) in &tracks {
+            remember_track(audio, path);
+        }
+        let mut live = Offline::new(rate, &blank_snapshot(rate));
+        let mut buffer = Vec::new();
+        // A tenth of a second a block.
+        let mut play = |live: &mut Offline, blocks: usize| {
+            for _ in 0..blocks {
+                buffer.resize(4_800 * 2, 0.0);
+                live.render(&mut buffer);
+            }
+        };
+        let send = |live: &mut Offline, commands: Vec<Command>| {
+            for command in commands {
+                live.command(command).unwrap();
+            }
+        };
+        send(
+            &mut live,
+            vec![
+                Command::Load { deck: 0, audio: tracks[0].1.clone() },
+                Command::SetPlaying { deck: 0, playing: true },
+                Command::SetVolume { deck: 0, level: 1.0 },
+            ],
+        );
+        play(&mut live, 5);
+        let wav = dir.join("set.wav");
+        let (recording, tap) = crate::record::Recording::start(&wav, rate).unwrap();
+        send(&mut live, vec![Command::Record(crate::engine::Handoff(Some(tap)))]);
+        play(&mut live, 10); // 0 - 1 s: track 0 alone
+        send(
+            &mut live,
+            vec![
+                Command::Load { deck: 1, audio: tracks[1].1.clone() },
+                Command::SetPlaying { deck: 1, playing: true },
+                Command::SetVolume { deck: 1, level: 0.0 },
+            ],
+        );
+        play(&mut live, 10); // 1 - 2 s: track 1 playing, fader down (not heard)
+        send(&mut live, vec![Command::SetVolume { deck: 1, level: 1.0 }]);
+        play(&mut live, 10); // 2 - 3 s: both
+        send(&mut live, vec![Command::SetVolume { deck: 0, level: 0.0 }, Command::Marker]);
+        play(&mut live, 10); // 3 - 4 s: track 1 alone
+        send(&mut live, vec![Command::Record(crate::engine::Handoff(None))]);
+        play(&mut live, 1);
+        recording.finish().unwrap();
+
+        let map: HashMap<_, _> = tracks.iter().cloned().collect();
+        let real = Session::read(&session_path(&wav), Tracks(map)).unwrap();
+        let names_only = Session::read(&session_path(&wav), crate::report::NamesOnly).unwrap();
+        let heard = crate::report::heard(&names_only);
+        assert_eq!(heard, crate::report::heard(&real), "the report must not depend on decoding");
+        let near = |a: f64, b: f64| (a - b).abs() < 0.15;
+        let names: Vec<_> = heard.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["Artist - Song 0", "Artist - Song 1"], "{heard:?}");
+        assert!(near(heard[0].from, 0.0) && near(heard[0].to, 3.0) && heard[0].full.is_some_and(|f| near(f, 0.0)), "{heard:?}");
+        assert!(near(heard[1].from, 2.0) && near(heard[1].to, 4.0) && heard[1].full.is_some_and(|f| near(f, 2.0)), "{heard:?}");
+        // A drop 2 s into track 0 (which had played 0.5 s when recording began) is passed at 1.5 s.
+        let mut with_drops = crate::report::heard(&real);
+        crate::report::add_drops(&real, &mut with_drops, &|p| if p.ends_with("Artist - Song 0.wav") { vec![2.0] } else { Vec::new() }).unwrap();
+        assert!(with_drops[0].drops.len() == 1 && near(with_drops[0].drops[0], 1.5), "{with_drops:?}");
+        assert!(with_drops[1].drops.is_empty());
+        let text = crate::report::set_report(&session_path(&wav), "Test", &|_| None, "").unwrap();
+        assert!(text.contains("deck 2  Artist - Song 1") && text.contains("MARKERS"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
