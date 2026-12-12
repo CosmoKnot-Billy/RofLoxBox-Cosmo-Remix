@@ -9,6 +9,8 @@ git: explain in plain words, one new term at a time.
 - A feature roflox might take gets its own branch off `main`, with none of
   Billy's stuff in it, and a PR.
 - Commit before switching branches. Never push or merge unless Billy says so.
+- GitHub (`gh`) always targets Billy's fork, `CosmoKnot-Billy/RofLoxBox-Cosmo-Remix`, never
+  roflox's. Pass `--repo CosmoKnot-Billy/RofLoxBox-Cosmo-Remix` if the default ever looks wrong.
 
 ## Keep roflox's updates easy to merge
 - New features go in NEW files. In roflox's big files (`app.rs`,
