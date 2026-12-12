@@ -60,6 +60,8 @@ impl Controller {
             }
         };
         self.input = Some(input);
+        // Closed first: Windows opens a port only once at a time.
+        self.output = None;
         self.output = MidiOutput::open(port).ok();
         self.sent.clear();
         self.error = None;
@@ -354,17 +356,23 @@ impl Controller {
                 }
                 continue;
             }
+            let translated = self.translator.translate(message);
+            let jog_touch = translated
+                .iter()
+                .any(|e| matches!(e.action, Action::Deck(_, DeckAction::JogTouch)));
             // A pressed button may change lights itself (a pad with Shift
             // darkens, expecting its hot cue deleted): every light is sent
-            // again, as it should be. A turned knob only its own.
+            // again, as it should be. A turned knob only its own, a touched
+            // jog wheel none.
             match message {
+                MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } if jog_touch => {}
                 MidiMessage::NoteOn { .. } | MidiMessage::NoteOff { .. } => self.sent.clear(),
                 MidiMessage::ControlChange { channel, control, .. } => {
                     self.sent.remove(&(0xb0 | (channel & 0x0f), control));
                 }
                 _ => {}
             }
-            events.extend(self.translator.translate(message));
+            events.extend(translated);
         }
         events
     }
