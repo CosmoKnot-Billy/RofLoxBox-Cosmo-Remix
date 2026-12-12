@@ -60,14 +60,18 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
+- ✅ Built Dec 12 (on; can be unticked). **Grey out what has played**
+  in the whole-track strip and its sections, with a thicker line where you are
+  (a tester's idea): Preferences → Waveforms.
+
 - **Songs redline that don't in rekordbox** (a tester, Dec 12): the channel
   meter goes from 2-3 bars to red with one small step up of a knob. Compare the
   same song at the same knob positions in both apps before changing anything.
 
 - **Fine-tune the jog nudging** (Billy, Dec 12): how strongly the jog bends the
   tempo, and how fast it starts and stops. Tune by feel on a real controller,
-  after the jog lag a friend reported is found (a timing test copy is out for
-  that, branch `jog-timing-test`: delete the branch once his file is read). Already there: Preferences →
+  now that the jog lag is found (the lights, fixed Dec 12; delete the branch
+  `jog-timing-test` once the fix is confirmed on the tester's Windows laptop). Already there: Preferences →
   Jog → Pitch bend sensitivity.
 
 - ✅ Done Dec 12 (not pushed yet). **Scroll wheel on the faders** (Billy): hover a channel fader (and
