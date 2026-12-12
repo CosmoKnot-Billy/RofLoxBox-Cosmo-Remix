@@ -55,6 +55,10 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 ## Later (ideas, not started)
 
+- **Bigger slim mixer** (Billy, Dec 12, after trying the test copy): in 4-deck
+  slim the mixer leaves dead space under the crossfader. Let it grow to fill
+  the height (taller faders, bigger knobs) instead of fixed small sizes.
+
 - ✅ Done Dec 12 (not pushed yet). **Slim decks in 4-deck mode need tightening** (Billy, screenshot).
   Now: stacked decks are about half as tall (smaller overview and tempo ring,
   one row of cue chips), the library leaves room for all four. Not yet tried on a real controller.
