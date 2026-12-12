@@ -6,7 +6,7 @@ Auto cues and auto cue rule suggestions.
 
 - **Less controller lag:** touching the jog wheel or pressing a button could
   freeze the app for a third of a second on Windows, because it waited while
-  every light on the controller was updated. The lights now update on the side.
+  every light on the controller was updated. The lights now update on the side. Checked on a Windows laptop.
 - **See where you are in the track:** in the strip that shows the whole track,
   what has played turns grey, its sections too, with a thicker line where you
   are. Turn it off in Preferences → Waveforms.
@@ -25,7 +25,8 @@ Auto cues and auto cue rule suggestions.
   in the same tab) shows "ID – ID" for tracks you don't want named, and
   **Marker** can be mapped to a controller pad.
 - **Slim decks in 4-deck mode:** the stacked decks are about half as tall and
-  the mixer grows to fill the height, so the library gets the room.
+  the mixer grows to fill the height, so the library gets the room. The mixer
+  also stays in place now: it slid sideways as a deck's numbers changed.
 - **Scroll wheel on the faders:** hover a channel fader or the crossfader and
   scroll (sensitivity in Preferences → Mixer).
 - **Sharper library previews:** as fine as the decks' waveforms.

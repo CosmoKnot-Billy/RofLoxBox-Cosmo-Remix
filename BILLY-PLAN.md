@@ -56,7 +56,7 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 - [x] **Stream output** (branch `stream-hooks`, Dec 12, not pushed). Preferences →
       Streaming: one output folder (off until chosen) with now-playing .txt/.json,
       Marker times (flags.json), a per-deck Hide button ("ID – ID"), and a mappable
-      Marker action. Plain files any app can read. (Unreleased)
+      Marker action. Plain files any app can read. (0.3)
 
 ## Later (ideas, not started)
 
@@ -70,8 +70,8 @@ The window says **RB Cosmo Remix 0.1 (RofLoxBox 0.43.0)**:
 
 - **Fine-tune the jog nudging** (Billy, Dec 12): how strongly the jog bends the
   tempo, and how fast it starts and stops. Tune by feel on a real controller,
-  now that the jog lag is found (the lights, fixed Dec 12; delete the branch
-  `jog-timing-test` once the fix is confirmed on the tester's Windows laptop). Already there: Preferences →
+  now that the jog lag is found (the lights, fixed and confirmed on a Windows laptop Dec 12: 340 ms
+  down to under 0.5; the branch `jog-timing-test` can be deleted). Already there: Preferences →
   Jog → Pitch bend sensitivity.
 
 - ✅ Done Dec 12 (not pushed yet). **Scroll wheel on the faders** (Billy): hover a channel fader (and

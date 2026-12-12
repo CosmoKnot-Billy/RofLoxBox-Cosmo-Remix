@@ -5,11 +5,11 @@ made of, so each can be sent to RofLoxBox as its own pull request (PR).
 
 **PR:** 🟢 sent · ⚪ could be sent · — only makes sense in Cosmo Remix
 
-## In the next release
+## 0.3
 
 | What | Why | Commits | PR |
 |---|---|---|---|
-| Less controller lag | Every jog touch and button press resent 169 lights while the screen waited: about a third of a second on Windows | 79567be | ⚪ a good first one: small, and fixes a real problem |
+| Less controller lag | Every jog touch and button press resent 169 lights while the screen waited: about a third of a second on Windows (confirmed fixed on a Windows laptop) | 79567be | ⚪ a good first one: small, and fixes a real problem |
 | Grey out what has played | The line showing where you are was hard to find in the whole-track strip | 99e6605 | ⚪ |
 | Slim decks: mixer stays in place | It slid left and right as the numbers changed | a93b8be | ⚪ needs Slim decks |
 | What's new guide, Updates page | See what changed after an update | 698fcfb | — |

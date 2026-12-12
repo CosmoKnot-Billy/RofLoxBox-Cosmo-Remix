@@ -35,9 +35,9 @@ Changed from RofLoxBox since December 2026:
   a Marker pad action can be mapped on a controller. Off until you choose a folder.
 - **Update and restart:** one click in the top bar installs the next version
   (Mac and Windows).
-- **See where you are in the track** (next release): what has played is greyed
+- **See where you are in the track:** what has played is greyed
   out in the whole-track strip and its sections. Preferences → Waveforms.
-- **What's new guide** (next release): shows what changed, once after an
+- **What's new guide:** shows what changed, once after an
   update; again under Tours.
 - **Set report:** a text file next to each recording that says
   which track was playing when, so you can find moments in a long set fast,
